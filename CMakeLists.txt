@@ -1,0 +1,62 @@
+cmake_minimum_required(VERSION 3.20)
+project(haql VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+
+# ── Compiler hardening flags ──────────────────────────────────────────────
+if(MSVC)
+  add_compile_options(
+    /W4 /WX
+    /GS                         # Buffer security check
+    /guard:cf                   # Control flow guard
+    /sdl                        # Additional security checks
+    /DYNAMICBASE
+  )
+  add_link_options(
+    /DYNAMICBASE
+    /NXCOMPAT
+    /HIGHENTROPYVA
+  )
+else()
+  add_compile_options(
+    -Wall -Wextra -Wpedantic -Werror
+    -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align
+    -Wunused -Woverloaded-virtual -Wconversion -Wsign-conversion
+    -Wnull-dereference -Wdouble-promotion -Wformat=2
+    -D_FORTIFY_SOURCE=3
+    -fstack-protector-strong
+    -fstack-clash-protection
+    -fcf-protection=full           # Intel CET
+    -fno-common
+    -fvisibility=hidden
+  )
+  add_link_options(
+    -Wl,-z,relro,-z,now            # RELRO + BIND_NOW
+    -Wl,-z,noexecstack             # NX stack
+    -Wl,--as-needed
+  )
+endif()
+
+# ── Sanitisers (debug builds only) ─────────────────────────────────────────
+if(CMAKE_BUILD_TYPE STREQUAL "Debug" OR CMAKE_BUILD_TYPE STREQUAL "Sanitize")
+  add_compile_options(
+    -fsanitize=address,undefined
+    -fno-omit-frame-pointer
+    -fno-sanitize-recover=all
+  )
+  add_link_options(
+    -fsanitize=address,undefined
+  )
+endif()
+
+# ── Modules ────────────────────────────────────────────────────────────────
+add_subdirectory(src)
+
+# ── Tests ──────────────────────────────────────────────────────────────────
+option(BUILD_TESTS "Build unit tests" OFF)
+if(BUILD_TESTS)
+  enable_testing()
+  add_subdirectory(tests)
+endif()

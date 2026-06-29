@@ -1,0 +1,176 @@
+#include "haql/pinn/collocation.h"
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+
+namespace haql {
+
+CollocationSampler::CollocationSampler(unsigned seed)
+  : rng_(seed) {}
+
+CollocationSampler::CollocationSet CollocationSampler::sample_2d(
+  Index n_interior, Index n_boundary, Index n_initial,
+  Real xmin, Real xmax, Real ymin, Real ymax, Real tmin, Real tmax)
+{
+  Tensor interior({n_interior, 3});
+  std::uniform_real_distribution<Real> dist_x(xmin, xmax);
+  std::uniform_real_distribution<Real> dist_y(ymin, ymax);
+  std::uniform_real_distribution<Real> dist_t(tmin, tmax);
+
+  for (Index i = 0; i < n_interior; ++i) {
+    interior.at(i, 0) = dist_x(rng_);
+    interior.at(i, 1) = dist_y(rng_);
+    interior.at(i, 2) = dist_t(rng_);
+  }
+
+  Index n_per_edge = n_boundary / 4;
+  if (n_per_edge == 0) n_per_edge = 1;
+  Index actual_n_boundary = n_per_edge * 4;
+  Tensor boundary({actual_n_boundary, 3});
+
+  auto fill_edge = [&](Index start, Real x_fixed, Real y_fixed,
+                        bool vary_x, Real t) {
+    for (Index i = 0; i < n_per_edge; ++i) {
+      Index row = start + i;
+      Real val = (vary_x)
+        ? std::uniform_real_distribution<Real>(xmin, xmax)(rng_)
+        : std::uniform_real_distribution<Real>(ymin, ymax)(rng_);
+      boundary.at(row, 0) = vary_x ? val : x_fixed;
+      boundary.at(row, 1) = vary_x ? y_fixed : val;
+      boundary.at(row, 2) = t;
+    }
+  };
+
+  fill_edge(0,           xmin, 0.0, false, dist_t(rng_));
+  fill_edge(n_per_edge,  xmax, 0.0, false, dist_t(rng_));
+  fill_edge(2*n_per_edge, 0.0, ymin, true,  dist_t(rng_));
+  fill_edge(3*n_per_edge, 0.0, ymax, true,  dist_t(rng_));
+
+  Tensor initial({n_initial, 3});
+  for (Index i = 0; i < n_initial; ++i) {
+    initial.at(i, 0) = dist_x(rng_);
+    initial.at(i, 1) = dist_y(rng_);
+    initial.at(i, 2) = tmin;
+  }
+
+  return {std::move(interior), std::move(boundary), std::move(initial)};
+}
+
+CollocationSampler::CollocationSet CollocationSampler::sample_with_well_refinement(
+  Index n_interior, Index n_boundary, Index n_initial,
+  Real xmin, Real xmax, Real ymin, Real ymax, Real tmin, Real tmax,
+  const std::vector<std::pair<Real,Real>>& wells,
+  Real cluster_ratio, Real cluster_sigma)
+{
+  if (wells.empty())
+    return sample_2d(n_interior, n_boundary, n_initial,
+                     xmin, xmax, ymin, ymax, tmin, tmax);
+
+  Tensor interior({n_interior, 3});
+  std::uniform_real_distribution<Real> dist_x(xmin, xmax);
+  std::uniform_real_distribution<Real> dist_y(ymin, ymax);
+  std::uniform_real_distribution<Real> dist_t(tmin, tmax);
+  std::normal_distribution<Real> gauss(0.0, cluster_sigma);
+
+  Index n_uniform = static_cast<Index>((1.0 - cluster_ratio) * static_cast<Real>(n_interior));
+  Index n_clustered = n_interior - n_uniform;
+  Index n_per_well = wells.empty() ? 0 : n_clustered / static_cast<Index>(wells.size());
+
+  Index idx = 0;
+  for (; idx < n_uniform && idx < n_interior; ++idx) {
+    interior.at(idx, 0) = dist_x(rng_);
+    interior.at(idx, 1) = dist_y(rng_);
+    interior.at(idx, 2) = dist_t(rng_);
+  }
+  for (const auto& w : wells) {
+    for (Index j = 0; j < n_per_well && idx < n_interior; ++j, ++idx) {
+      Real xc = w.first + gauss(rng_);
+      Real yc = w.second + gauss(rng_);
+      xc = std::max(xmin, std::min(xmax, xc));
+      yc = std::max(ymin, std::min(ymax, yc));
+      interior.at(idx, 0) = xc;
+      interior.at(idx, 1) = yc;
+      interior.at(idx, 2) = dist_t(rng_);
+    }
+  }
+  // Fill remaining
+  for (; idx < n_interior; ++idx) {
+    interior.at(idx, 0) = dist_x(rng_);
+    interior.at(idx, 1) = dist_y(rng_);
+    interior.at(idx, 2) = dist_t(rng_);
+  }
+
+  // Boundary points: cluster near well projections on edges
+  Index n_per_edge = n_boundary / 4;
+  if (n_per_edge == 0) n_per_edge = 1;
+  Index actual_n_boundary = n_per_edge * 4;
+  Tensor boundary({actual_n_boundary, 3});
+
+  auto fill_edge = [&](Index start, Real x_fixed, Real y_fixed,
+                        bool vary_x, Real t) {
+    for (Index i = 0; i < n_per_edge; ++i) {
+      Index row = start + i;
+      Real val = (vary_x)
+        ? std::uniform_real_distribution<Real>(xmin, xmax)(rng_)
+        : std::uniform_real_distribution<Real>(ymin, ymax)(rng_);
+      boundary.at(row, 0) = vary_x ? val : x_fixed;
+      boundary.at(row, 1) = vary_x ? y_fixed : val;
+      boundary.at(row, 2) = t;
+    }
+  };
+
+  fill_edge(0,           xmin, 0.0, false, dist_t(rng_));
+  fill_edge(n_per_edge,  xmax, 0.0, false, dist_t(rng_));
+  fill_edge(2*n_per_edge, 0.0, ymin, true,  dist_t(rng_));
+  fill_edge(3*n_per_edge, 0.0, ymax, true,  dist_t(rng_));
+
+  Tensor initial({n_initial, 3});
+  for (Index i = 0; i < n_initial; ++i) {
+    initial.at(i, 0) = dist_x(rng_);
+    initial.at(i, 1) = dist_y(rng_);
+    initial.at(i, 2) = tmin;
+  }
+
+  return {std::move(interior), std::move(boundary), std::move(initial)};
+}
+
+Tensor CollocationSampler::grid_2d(Index nx, Index ny,
+                                    Real xmin, Real xmax,
+                                    Real ymin, Real ymax) {
+  Tensor g({nx * ny, 2});
+  for (Index i = 0; i < nx; ++i) {
+    for (Index j = 0; j < ny; ++j) {
+      Real x = xmin + (xmax - xmin) * static_cast<Real>(i) / static_cast<Real>(nx - 1);
+      Real y = ymin + (ymax - ymin) * static_cast<Real>(j) / static_cast<Real>(ny - 1);
+      g.at(i * ny + j, 0) = x;
+      g.at(i * ny + j, 1) = y;
+    }
+  }
+  return g;
+}
+
+Tensor CollocationSampler::latin_hypercube(
+  Index n, const std::vector<Real>& lo, const std::vector<Real>& hi)
+{
+  Index dim = static_cast<Index>(lo.size());
+  if (hi.size() != dim) {
+    throw std::invalid_argument("latin_hypercube: bounds size mismatch");
+  }
+  Tensor points({n, dim});
+
+  for (Index d = 0; d < dim; ++d) {
+    std::vector<Real> samples(n);
+    Real step = (hi[d] - lo[d]) / static_cast<Real>(n);
+    std::uniform_real_distribution<Real> dist(0.0, step);
+    for (Index i = 0; i < n; ++i) {
+      samples[i] = lo[d] + static_cast<Real>(i) * step + dist(rng_);
+    }
+    std::shuffle(samples.begin(), samples.end(), rng_);
+    for (Index i = 0; i < n; ++i) {
+      points.at(i, d) = samples[i];
+    }
+  }
+  return points;
+}
+
+} // namespace haql
