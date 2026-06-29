@@ -512,6 +512,9 @@ void TwoPhasePINNSolver::train(
                     + lambda_icp * loss_ic + lambda_ics * loss_ic
                     + lambda_icp * loss_bounds;
 
+    if (epoch_cb_)
+      epoch_cb_(static_cast<int>(epoch), loss_o, loss_g, loss_bc, loss_ic, loss_bounds, total_loss);
+
     model_->zero_grad();
     for (auto& ep : evals) {
       model_->forward_raw(ep.x, ep.y, ep.t);

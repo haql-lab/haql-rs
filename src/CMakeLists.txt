@@ -14,6 +14,10 @@ set(HAQL_SOURCES
   pinn/pinn2p.cpp
   io/csv.cpp
   io/config.cpp
+  cli/cli.cpp
+  cli/terminal.cpp
+  cli/run.cpp
+  cli/predict.cpp
 )
 
 set(HAQL_HEADERS
@@ -31,6 +35,10 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/reservoir.h
   ${CMAKE_SOURCE_DIR}/include/haql/io/csv.h
   ${CMAKE_SOURCE_DIR}/include/haql/io/config.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/cli.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/terminal.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/run.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/predict.h
 )
 
 # ── Core library ──────────────────────────────────────────────────────────

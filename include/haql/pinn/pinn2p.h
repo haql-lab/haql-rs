@@ -6,6 +6,7 @@
 #include "haql/optim/adam.h"
 #include "haql/pinn/collocation.h"
 #include "haql/pinn/twophase.h"
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -120,6 +121,10 @@ public:
     sigma_end_ = end;
   }
 
+  /// Set a callback invoked after each epoch with (epoch, oil, gas, bc, ic, bounds, total).
+  using EpochCallback = std::function<void(int, Real, Real, Real, Real, Real, Real)>;
+  void set_epoch_callback(EpochCallback cb) noexcept { epoch_cb_ = std::move(cb); }
+
 private:
   std::unique_ptr<TwoPhaseMLP> model_;
   TwoPhaseReservoir reservoir_;
@@ -144,6 +149,9 @@ private:
   // Well saturation targets
   Real sg_inj_target_{0.0};
   Real sg_prod_target_{0.086};
+
+  // Epoch callback
+  EpochCallback epoch_cb_;
 
   /// Internal forward wrapper for the residual computations.
   std::pair<Real, Real> nn_eval(Real x, Real y, Real t) {
