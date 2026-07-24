@@ -88,6 +88,8 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.target_prod_psi = std::atof(argv[++i]);
     } else if (match(a, "--target-sg") && i + 1 < argc) {
       args.target_sg = std::atof(argv[++i]);
+    } else if (match(a, "--grid") && i + 1 < argc) {
+      args.grid = std::atoi(argv[++i]);
     } else if (match(a, "--x") && i + 1 < argc) {
       args.x = std::atof(argv[++i]);
     } else if (match(a, "--y") && i + 1 < argc) {

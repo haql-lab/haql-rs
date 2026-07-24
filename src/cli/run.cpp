@@ -139,6 +139,29 @@ int cmd_run(const ParsedArgs& args) {
     term.success("Results written to " + args.output);
   }
 
+  // ── Grid output ────────────────────────────────────────────────────
+  if (args.grid > 1) {
+    std::string grid_path = args.output.empty() ? "field.csv" : "field.csv";
+    term.phase_start("Writing grid");
+    Tensor grid({static_cast<Index>(args.grid * args.grid), 4});
+    Index idx = 0;
+    for (int i = 0; i < args.grid; ++i) {
+      Real x = (static_cast<Real>(i) + 0.5) / static_cast<Real>(args.grid);
+      for (int j = 0; j < args.grid; ++j) {
+        Real y = (static_cast<Real>(j) + 0.5) / static_cast<Real>(args.grid);
+        auto [p_nd, sg] = solver.predict(x, y, eval_time);
+        grid.at(idx, 0) = x;
+        grid.at(idx, 1) = y;
+        grid.at(idx, 2) = p_nd * p_i;
+        grid.at(idx, 3) = sg;
+        ++idx;
+      }
+    }
+    haql::write_csv(grid, grid_path);
+    term.phase_done();
+    term.success("Field grid written to " + grid_path);
+  }
+
   return 0;
 }
 

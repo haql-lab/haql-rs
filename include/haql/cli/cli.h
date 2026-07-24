@@ -38,6 +38,7 @@ struct ParsedArgs {
   double target_prod_psi{-1.0};
   double target_sg{-1.0};
   std::string output;
+  int grid{0};
 
   // Predict flags
   double x{0.5};
