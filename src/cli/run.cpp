@@ -141,7 +141,7 @@ int cmd_run(const ParsedArgs& args) {
 
   // ── Grid output ────────────────────────────────────────────────────
   if (args.grid > 1) {
-    std::string grid_path = args.output.empty() ? "field.csv" : "field.csv";
+    std::string grid_path = args.output.empty() ? "field.csv" : args.output;
     term.phase_start("Writing grid");
     Tensor grid({static_cast<Index>(args.grid * args.grid), 4});
     Index idx = 0;
