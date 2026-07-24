@@ -22,9 +22,11 @@ int cmd_run(const ParsedArgs& args) {
   term.phase_start("Setting up reservoir");
   PVTTable pvt(spe1_pvt_data());
   RelPerm relperm = spe1_relperm();
-  Real p_i = 4800.0;
+  Real p_i = args.p_init > 0 ? static_cast<Real>(args.p_init) : 4800.0;
+  Real phi = args.porosity > 0 ? static_cast<Real>(args.porosity) : 0.242;
+  Real k_md = args.permeability > 0 ? static_cast<Real>(args.permeability) : 215.0;
 
-  TwoPhaseReservoir res(pvt, relperm, 0.242, 215.0, p_i, 1000.0, 0.05);
+  TwoPhaseReservoir res(pvt, relperm, phi, k_md, p_i, 1000.0, 0.05);
 
   // Override well rates if provided via CLI
   double prod_rate = args.producer_rate > 0 ? args.producer_rate : 20000.0;

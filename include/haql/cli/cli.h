@@ -28,6 +28,9 @@ struct ParsedArgs {
   double t_max{150.0};
   int well_pde{100};
   double eval_time{100.0};
+  double porosity{-1.0};
+  double permeability{-1.0};
+  double p_init{-1.0};
   double injector_rate{-1.0};
   double producer_rate{-1.0};
   bool disable_idw{false};

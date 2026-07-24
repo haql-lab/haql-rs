@@ -74,6 +74,12 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.injector_rate = std::atof(argv[++i]);
     } else if (match(a, "--producer-rate") && i + 1 < argc) {
       args.producer_rate = std::atof(argv[++i]);
+    } else if (match(a, "--porosity") && i + 1 < argc) {
+      args.porosity = std::atof(argv[++i]);
+    } else if (match(a, "--permeability") && i + 1 < argc) {
+      args.permeability = std::atof(argv[++i]);
+    } else if (match(a, "--p-init") && i + 1 < argc) {
+      args.p_init = std::atof(argv[++i]);
     } else if (match(a, "--disable-idw")) {
       args.disable_idw = true;
     } else if (match(a, "--x") && i + 1 < argc) {
@@ -135,6 +141,9 @@ void print_usage(const char* prog, Command cmd) {
 << "  --output <file>    CSV output path\n"
              << "  --injector-rate <v> Override injector rate (bbl/d)\n"
              << "  --producer-rate <v> Override producer rate (bbl/d)\n"
+             << "  --porosity <v>      Override porosity (default: 0.242)\n"
+             << "  --permeability <v>  Override permeability in md (default: 215)\n"
+             << "  --p-init <v>        Override initial pressure in psi (default: 4800)\n"
              << "  --disable-idw       Disable hard well constraints\n"
              << "  --quiet            Suppress progress bar\n\n"
             << "Predict options:\n"
