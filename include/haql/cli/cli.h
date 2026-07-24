@@ -34,6 +34,9 @@ struct ParsedArgs {
   double injector_rate{-1.0};
   double producer_rate{-1.0};
   bool disable_idw{false};
+  double target_inj_psi{-1.0};
+  double target_prod_psi{-1.0};
+  double target_sg{-1.0};
   std::string output;
 
   // Predict flags

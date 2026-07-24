@@ -44,7 +44,10 @@ int cmd_run(const ParsedArgs& args) {
   // IDW hard-output constraints pin well pressures/saturations to FDM targets
   if (!args.disable_idw) {
     solver.set_idw_enabled(true);
-    solver.set_well_targets(4801.0, 3840.0, 0.0, 0.086);
+    double t_inj = args.target_inj_psi > 0 ? args.target_inj_psi : 4801.0;
+    double t_prod = args.target_prod_psi > 0 ? args.target_prod_psi : 3840.0;
+    double t_sg = args.target_sg > 0 ? args.target_sg : 0.086;
+    solver.set_well_targets(t_inj, t_prod, 0.0, t_sg);
     solver.set_mass_conservation(0.1);
   }
   term.phase_done();
