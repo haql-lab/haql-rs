@@ -50,6 +50,34 @@ public:
     Real lambda_data = 1.0,
     Index verbose = 100);
 
+  /// Train the PINN with Residual-based Adaptive Refinement (RAR).
+  ///
+  /// Interior collocation points are re-selected every `refine_every` epochs by
+  /// scoring a large uniform candidate pool with the current PDE residual and
+  /// keeping the worst-resolved points. This concentrates training effort near
+  /// localized well sources, which uniform random collocation cannot resolve.
+  ///
+  /// @param n_interior    Number of interior collocation points (pool target).
+  /// @param n_boundary    Boundary points per epoch.
+  /// @param n_initial     Initial condition points per epoch.
+  /// @param n_epochs      Total training epochs.
+  /// @param refine_every  Re-select interior points every N epochs.
+  /// @param pool_factor   RAR candidate pool = pool_factor * n_interior.
+  /// @param keep_uniform  Fraction of interior points kept uniform each refine.
+  void train_adaptive(
+    Index n_interior,
+    Index n_boundary,
+    Index n_initial,
+    Index n_epochs,
+    Index refine_every = 50,
+    Index pool_factor = 5,
+    Real keep_uniform = 0.2,
+    Real lambda_pde = 1.0,
+    Real lambda_bc = 1.0,
+    Real lambda_ic = 1.0,
+    Real lambda_data = 1.0,
+    Index verbose = 100);
+
   /// Set the observation time (non-dimensional) for data loss evaluation.
   void set_observation_time(Real t_nd) noexcept { obs_t_nd_ = t_nd; }
 

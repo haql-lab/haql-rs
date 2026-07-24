@@ -2,11 +2,12 @@
 #include "haql/core/types.h"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <iostream>
+#include <sstream>
 #include <string>
 
-// POSIX terminal width
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -17,13 +18,33 @@
 
 namespace haql {
 
-static const char* BOLD    = "\033[1m";
-static const char* GREEN   = "\033[32m";
-static const char* YELLOW  = "\033[33m";
-static const char* RED     = "\033[31m";
+// ── Theme Palette ──────────────────────────────────────────────────────────
+//   Brand accent: magenta (logo, headers, phase markers, progress, oil PDE)
+//   Secondary:    cyan    (data bars, sub-headers, gas PDE, timing)
+//   Success:      green   (matched targets, done)
+//   Warning:      yellow  (loss value, caution)
+//   Error:        red     (mismatch, failure)
+//   Layout:       blue    (tables)
 
 static const char* RESET   = "\033[0m";
+static const char* BOLD    = "\033[1m";
+static const char* DIM     = "\033[2m";
 
+// Color assignments — codes 31-37, 41-47
+static const char* MAGENTA = "\033[35m";   // brand
+static const char* CYAN    = "\033[36m";   // secondary
+static const char* GREEN   = "\033[32m";   // success
+static const char* YELLOW  = "\033[33m";   // warning
+static const char* RED     = "\033[31m";   // error
+static const char* BLUE    = "\033[34m";   // layout
+static const char* WHITE   = "\033[37m";
+
+static const char* BG_MAGENTA = "\033[45m";
+static const char* BG_GREEN   = "\033[42m";
+static const char* BG_YELLOW  = "\033[43m";
+static const char* BG_RED     = "\033[41m";
+
+// ── Terminal width ─────────────────────────────────────────────────────────
 int Terminal::width() const {
 #ifdef _WIN32
   CONSOLE_SCREEN_BUFFER_INFO csbi;
@@ -37,78 +58,259 @@ int Terminal::width() const {
   return 80;
 }
 
+// ── Timer ──────────────────────────────────────────────────────────────────
+Terminal::Terminal(bool quiet) : quiet_(quiet), t0_(Clock::now()), phase_t0_(t0_) {}
+
+void Terminal::reset_timer() { t0_ = Clock::now(); phase_t0_ = t0_; }
+
+double Terminal::elapsed_ms() const {
+  return std::chrono::duration<double, std::milli>(Clock::now() - t0_).count();
+}
+
+// ── Helpers ────────────────────────────────────────────────────────────────
+static std::string format_ms(double ms) {
+  if (ms < 1000.0) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.0fms", ms);
+    return buf;
+  }
+  double s = ms / 1000.0;
+  if (s < 60.0) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1fs", s);
+    return buf;
+  }
+  int m = static_cast<int>(s) / 60;
+  double rem = s - m * 60.0;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%dm%.0fs", m, rem);
+  return buf;
+}
+
+static std::string format_time(double seconds) {
+  if (seconds < 60.0) {
+    char buf[32];
+    std::snprintf(buf, sizeof(buf), "%.1fs", seconds);
+    return buf;
+  }
+  int m = static_cast<int>(seconds) / 60;
+  double rem = seconds - m * 60.0;
+  char buf[32];
+  std::snprintf(buf, sizeof(buf), "%dm %.1fs", m, rem);
+  return buf;
+}
+
+static std::string progress_bar(int filled, int total_w, bool done) {
+  // Unicode block characters
+  const char* empty = "░";
+  const char* color = done ? BG_GREEN : BG_MAGENTA;
+  std::string out;
+  out.reserve(static_cast<std::size_t>(total_w) * 4);
+  for (int i = 0; i < total_w; ++i) {
+    if (i < filled)
+      out += color, out += " ", out += RESET;
+    else
+      out += DIM, out += empty, out += RESET;
+  }
+  return out;
+}
+
+// ── Banner ─────────────────────────────────────────────────────────────────
+void Terminal::banner() {
+  if (quiet_) return;
+
+  const char* logo[] = {
+    "",
+    "  ██╗  ██╗██╗   ██╗ ██████╗██╗  ██╗     █████╗ ███╗   ██╗ ██████╗ ",
+    "  ██║  ██║██║   ██║██╔════╝██║ ██╔╝    ██╔══██╗████╗  ██║██╔════╝ ",
+    "  ███████║██║   ██║██║     █████╔╝     ███████║██╔██╗ ██║██║  ███╗",
+    "  ██╔══██║██║   ██║██║     ██╔═██╗     ██╔══██║██║╚██╗██║██║   ██║",
+    "  ██║  ██║╚██████╔╝╚██████╗██║  ██╗    ██║  ██║██║ ╚████║╚██████╔╝",
+    "  ╚═╝  ╚═╝ ╚═════╝  ╚═════╝╚═╝  ╚═╝    ╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝",
+    "",
+  };
+
+  for (const auto& line : logo)
+    std::cout << MAGENTA << line << RESET << "\n";
+
+  std::cout << MAGENTA << DIM << "  ─── Physics-Informed Neural Network for Reservoir Simulation ───"
+            << RESET << "\n\n";
+}
+
+// ── Config summary ────────────────────────────────────────────────────────
+void Terminal::config_summary(int epochs, int interior, int boundary,
+                              int initial, double lr, double t_max) {
+  if (quiet_) return;
+
+  std::cout << BOLD << "  ┌─────────────────────────────────────────────────────┐\n" << RESET
+            << BOLD << "  │" << BG_MAGENTA << WHITE << "  Configuration                                     " << RESET << BOLD << "│\n" << RESET
+            << "  ├──────────────────────┬──────────────────────────────┤\n";
+
+  auto row = [](const char* k, const std::string& v) {
+    std::cout << "  │ " << DIM << std::left << std::setw(20) << k << RESET
+              << " │ " << std::setw(28) << std::right << v << " │\n";
+  };
+
+  row("Epochs", std::to_string(epochs));
+  row("Learning rate", std::to_string(lr).substr(0, 6));
+  row("Interior pts", std::to_string(interior));
+  row("Boundary pts", std::to_string(boundary));
+  row("Initial pts", std::to_string(initial));
+  row("T max", std::to_string(t_max).substr(0, 5) + " days");
+
+  std::cout << "  └──────────────────────┴──────────────────────────────┘\n\n";
+}
+
+// ── Phase markers ─────────────────────────────────────────────────────────
+void Terminal::phase_start(const std::string& name) {
+  if (quiet_) return;
+  phase_t0_ = Clock::now();
+  std::cout << BOLD << "  ▸ " << MAGENTA << name << RESET << " " << DIM << "..." << RESET << " " << std::flush;
+}
+
+void Terminal::phase_done() {
+  if (quiet_) return;
+  double ms = std::chrono::duration<double, std::milli>(Clock::now() - phase_t0_).count();
+  std::cout << GREEN << BOLD << "done" << RESET << DIM << " (" << format_ms(ms) << ")" << RESET << "\n";
+}
+
+// ── Progress bar ──────────────────────────────────────────────────────────
 void Terminal::progress(int current, int total, double total_loss, double) {
   if (quiet_) return;
 
-  int w = width() - 18; // reserve for "[epoch NNN/E]"
-  if (w < 10) w = 10;
+  int w = width();
+  int bar_w = w - 50;
+  if (bar_w < 10) bar_w = 10;
+  if (bar_w > 60) bar_w = 60;
 
   double frac = static_cast<double>(current) / static_cast<double>(total);
-  int bar_w = w - 2;
   int filled = static_cast<int>(std::round(frac * static_cast<double>(bar_w)));
   if (filled < 0) filled = 0;
   if (filled > bar_w) filled = bar_w;
 
-  std::string bar;
-  bar.reserve(static_cast<std::size_t>(bar_w));
-  for (int i = 0; i < bar_w; ++i)
-    bar += (i < filled) ? '=' : ' ';
+  bool done = (current >= total);
 
-  // Color the filled portion green if done, yellow otherwise
-  const char* color = (current >= total) ? GREEN : YELLOW;
-  std::cout << "\r" << BOLD << "[" << RESET
-            << std::setw(4) << current << "/" << std::setw(4) << total
-            << BOLD << "] " << RESET
-            << "[" << color << bar << RESET << "]"
-            << " loss=" << std::scientific << std::setprecision(2) << total_loss
-            << std::flush;
+  // Loss trend
+  std::string trend;
+  if (current > 1 && total_loss < last_loss_ * 0.95) trend = std::string(GREEN) + " \xe2\x86\x93" + RESET;
+  else if (current > 1 && total_loss > last_loss_ * 1.05) trend = std::string(RED) + " \xe2\x86\x91" + RESET;
+  else if (current > 1) trend = std::string(YELLOW) + " \xe2\x94\x80" + RESET;
+  last_loss_ = total_loss;
 
-  if (current >= total)
+  // Elapsed time
+  double ms = elapsed_ms();
+  std::string elapsed_str = format_ms(ms);
+
+  // ETA
+  std::string eta_str = "?";
+  if (current > 0 && current < total) {
+    double per_epoch = ms / static_cast<double>(current);
+    double remaining = per_epoch * static_cast<double>(total - current);
+    eta_str = format_ms(remaining);
+  }
+
+  std::cout << "\r"
+            << DIM << "  " << std::setw(4) << current << "/" << std::setw(4) << total << RESET
+            << "  "
+            << progress_bar(filled, bar_w, done)
+            << "  "
+            << (done ? GREEN : YELLOW) << BOLD << std::fixed << std::setprecision(0)
+            << std::setw(6) << total_loss << RESET
+            << trend
+            << "  " << DIM << elapsed_str << RESET;
+
+  if (!done)
+    std::cout << " " << DIM << "ETA " << eta_str << RESET;
+
+  std::cout << std::flush;
+
+  if (done) {
     std::cout << "\n";
+    last_loss_ = 0.0;
+  }
 }
 
-static std::string bar_graph(double fraction, int width) {
-  if (fraction < 0.0) fraction = 0.0;
-  if (fraction > 1.0) fraction = 1.0;
-  int filled = static_cast<int>(std::round(fraction * static_cast<double>(width)));
-  std::string out;
-  out.reserve(static_cast<std::size_t>(width));
-  for (int i = 0; i < width; ++i)
-    out += (i < filled) ? '#' : ' ';
-  return out;
+// ── Epoch line (printed every N epochs) ───────────────────────────────────
+void Terminal::epoch_line(int ep, int total, double loss, double dt_ms) {
+  if (quiet_) return;
+  std::cout << DIM << "    ep " << RESET << BOLD << std::setw(4) << ep << RESET
+            << "/" << total
+            << "  loss=" << std::scientific << std::setprecision(2) << loss
+            << "  " << DIM << format_ms(dt_ms) << RESET << "\n";
 }
 
+// ── Train summary ─────────────────────────────────────────────────────────
+void Terminal::train_summary(int epochs, double total_time_s, double final_loss) {
+  if (quiet_) return;
+
+  std::cout << "\n"
+            << BOLD << "  ┌─────────────────────────────────────────────────────┐\n" << RESET
+            << BOLD << "  │" << BG_GREEN << WHITE << "  Training Complete                                 " << RESET << BOLD << "│\n" << RESET
+            << "  ├──────────────────────┬──────────────────────────────┤\n";
+
+  auto row = [](const char* k, const std::string& v, const char* color = nullptr) {
+    std::cout << "  │ " << DIM << std::left << std::setw(20) << k << RESET
+              << " │ " << (color ? color : "") << std::setw(28) << std::right << v
+              << RESET << " │\n";
+  };
+
+  row("Epochs", std::to_string(epochs));
+  row("Total time", format_time(total_time_s), MAGENTA);
+  row("Final loss", std::to_string(final_loss).substr(0, 8), YELLOW);
+  double ms_per = (total_time_s * 1000.0) / epochs;
+  row("Speed", format_ms(ms_per) + "/epoch", DIM);
+
+  std::cout << "  └──────────────────────┴──────────────────────────────┘\n";
+}
+
+// ── Results table ─────────────────────────────────────────────────────────
 void Terminal::results_table(const PINNResults& r, const FDMTargets& fdm) {
+  std::cout << "\n";
+
+  // ── Header ──────────────────────────────────────────────────────────
+  std::cout << BOLD << "  ┌─────────────────────────────────────────────────────────────────────┐\n" << RESET
+            << BOLD << "  │" << BG_MAGENTA << WHITE << "  Results                                                           " << RESET << BOLD << "│\n" << RESET;
+
   // ── Loss Breakdown ─────────────────────────────────────────────────
-  std::cout << BOLD << "\n Loss Breakdown\n" << RESET
-            << " ┌─────────────────────────────────────────────────────────────────┐\n";
+  std::cout << "  ├─────────────────────────────────────────────────────────────────────┤\n"
+            << "  │ " << BOLD << "Loss Breakdown" << RESET << "                                                  │\n"
+            << "  │                                                                     │\n";
 
   double losses[] = {r.loss_oil, r.loss_gas, r.loss_bc, r.loss_ic, r.loss_bounds};
-  const char* names[] = {"Oil PDE  ", "Gas PDE  ", "BC       ", "IC       ", "Bounds   "};
-  Real max_loss = 0;
+  const char* names[] = {"Oil PDE", "Gas PDE", "BC", "IC", "Bounds"};
+  const char* colors[] = {MAGENTA, CYAN, GREEN, YELLOW, BLUE};
+  double max_loss = 0;
   for (auto l : losses)
     if (l > max_loss) max_loss = l;
 
-  int bar_w = 36;
-
+  int bar_w = 32;
   for (int i = 0; i < 5; ++i) {
     double frac = (max_loss > 1e-30) ? losses[i] / max_loss : 0.0;
-    std::cout << " │ " << names[i] << " " << std::scientific << std::setprecision(2)
-              << losses[i] << " "
-              << GREEN << bar_graph(frac, bar_w) << RESET << " │\n";
+    int filled = static_cast<int>(std::round(frac * static_cast<double>(bar_w)));
+    std::cout << "  │  " << colors[i] << BOLD << std::left << std::setw(8) << names[i]
+              << RESET << "  " << DIM << "│" << RESET;
+    for (int j = 0; j < bar_w; ++j) {
+      if (j < filled)
+        std::cout << colors[i] << "█" << RESET;
+      else
+        std::cout << DIM << "░" << RESET;
+    }
+    std::cout << "│  " << std::scientific << std::setprecision(2) << std::setw(6) << losses[i] << "\n";
   }
-  std::cout << " └─────────────────────────────────────────────────────────────────┘\n"
-            << BOLD << " Total Loss: " << RESET
-            << std::scientific << std::setprecision(4) << r.total_loss
-            << " (" << r.epochs << " epochs)\n\n";
 
-  // ── Well Results Table ──────────────────────────────────────────────
-  // Column widths: setw values: name=12, pressure=9, sg=6, target=14, match=5
-  // Between │ separators: 1+W+1 → header dashes = W+2
-  std::cout << BOLD << " Well Results\n" << RESET
-            << " ┌──────────────┬───────────┬─────────┬────────────────┬───────┐\n"
-            << " │ Well         │  Pressure │    Sg   │ Target         │ Match │\n"
-            << " ├──────────────┼───────────┼─────────┼────────────────┼───────┤\n";
+  std::cout << "  │                                                                     │\n"
+            << "  │  " << BOLD << "Total" << RESET << "  " << YELLOW << std::scientific << std::setprecision(4)
+            << std::setw(12) << r.total_loss << RESET
+            << "  " << DIM << "(" << r.epochs << " epochs)" << RESET
+            << std::string(36 - 12 - 8, ' ') << "│\n";
+
+  // ── Well Results ───────────────────────────────────────────────────
+  std::cout << "  ├─────────────────────────────────────────────────────────────────────┤\n"
+            << "  │ " << BOLD << "Well Results" << RESET << "                                                     │\n"
+            << "  │                                                                     │\n"
+            << "  │  " << DIM << "┌─────────────┬──────────┬────────┬──────────────┬───────┐" << RESET << "  │\n"
+            << "  │  " << DIM << "│" << RESET << " Well        " << DIM << "│" << RESET << " Pressure " << DIM << "│" << RESET << "   Sg   " << DIM << "│" << RESET << " Target       " << DIM << "│" << RESET << " Match " << DIM << "│" << RESET << "  │\n"
+            << "  │  " << DIM << "├─────────────┼──────────┼────────┼──────────────┼───────┤" << RESET << "  │\n";
 
   for (const auto& w : r.wells) {
     bool has_target = (w.p_target > 0.0 || w.sg_target >= 0.0);
@@ -116,79 +318,119 @@ void Terminal::results_table(const PINNResults& r, const FDMTargets& fdm) {
     bool sg_match = has_target && (w.sg_target < 0.0 || std::abs(w.sg - w.sg_target) < 0.005);
     bool match = (w.sg_target < 0.0) ? p_match : (p_match && sg_match);
 
-    std::cout << " │ " << std::left << std::setw(12) << w.name << " │"
-              << " " << std::right << std::fixed << std::setprecision(0)
-              << std::setw(9) << w.p_psi << " │"
-              << " " << std::fixed << std::setprecision(1)
-              << std::setw(6) << (w.sg * 100.0) << "% │";
+    std::cout << "  │  " << DIM << "│" << RESET
+              << " " << BOLD << std::left << std::setw(11) << w.name << RESET << " "
+              << DIM << "│" << RESET
+              << " " << std::right << std::fixed << std::setprecision(0) << std::setw(8) << w.p_psi << " "
+              << DIM << "│" << RESET
+              << " " << std::fixed << std::setprecision(1) << std::setw(6) << (w.sg * 100.0) << "% "
+              << DIM << "│" << RESET;
 
     if (has_target) {
       std::string t = std::to_string(static_cast<int>(w.p_target)) + " psi";
       if (w.sg_target >= 0.0)
         t += " / " + std::to_string(static_cast<int>(w.sg_target * 100.0)) + "%";
-      std::cout << " " << std::left << std::setw(14) << t << " │"
-                << " " << (match ? GREEN : RED) << "  ✓  " << RESET << " │\n";
+      std::cout << " " << std::left << std::setw(12) << t << " "
+                << DIM << "│" << RESET;
+
+      if (match)
+        std::cout << " " << BG_GREEN << WHITE << " ✓ " << RESET << "  "
+                  << DIM << "│" << RESET;
+      else
+        std::cout << " " << BG_RED << WHITE << " ✗ " << RESET << "  "
+                  << DIM << "│" << RESET;
     } else {
-      std::cout << " " << std::left << std::setw(14) << "N/A" << " │"
-                << "       │\n";
+      std::cout << " " << std::left << std::setw(12) << DIM << "no target" << RESET << " "
+                << DIM << "│" << RESET
+                << "       "
+                << DIM << "│" << RESET;
     }
+    std::cout << "  │\n";
   }
 
-  std::cout << " └──────────────┴───────────┴─────────┴────────────────┴───────┘\n";
+  std::cout << "  │  " << DIM << "└─────────────┴──────────┴────────┴──────────────┴───────┘" << RESET << "  │\n";
 
-  // ── FDM Reference Comparison ───────────────────────────────────────
-  std::cout << "\n " << BOLD << "FDM Reference Comparison" << RESET << "\n"
-            << " ┌────────────────────┬────────────┬────────────┬──────────┐\n"
-            << " │ Variable           │ PINN       │ FDM        │ Δ        │\n"
-            << " ├────────────────────┼────────────┼────────────┼──────────┤\n";
+  // ── FDM Comparison ─────────────────────────────────────────────────
+  std::cout << "  ├─────────────────────────────────────────────────────────────────────┤\n"
+            << "  │ " << BOLD << "FDM Reference Comparison" << RESET << "                                          │\n"
+            << "  │                                                                     │\n"
+            << "  │  " << DIM << "┌──────────────────┬────────────┬────────────┬──────────┐" << RESET << "  │\n"
+            << "  │  " << DIM << "│" << RESET << " Variable         " << DIM << "│" << RESET << " PINN       " << DIM << "│" << RESET << " FDM        " << DIM << "│" << RESET << "       Δ  " << DIM << "│" << RESET << "  │\n"
+            << "  │  " << DIM << "├──────────────────┼────────────┼────────────┼──────────┤" << RESET << "  │\n";
 
-  auto row = [&](const std::string& name, double pinn_val, double fdm_val,
-                  const char*) {
+  auto row = [&](const std::string& name, double pinn_val, double fdm_val, int prec, const char* unit) {
     double diff = std::abs(pinn_val - fdm_val);
-    const char* color = (diff < 10.0) ? GREEN : (diff < 50.0 ? YELLOW : RED);
-    std::cout << " │ " << std::left << std::setw(18) << name << " │"
-              << std::right << std::fixed << std::setprecision(0)
-              << std::setw(10) << pinn_val << " │"
-              << std::setw(10) << fdm_val << " │"
-              << color << std::setw(8) << diff << RESET << " │\n";
+    const char* dcolor = (diff < 10.0) ? GREEN : (diff < 50.0 ? YELLOW : RED);
+    std::cout << "  │  " << DIM << "│" << RESET
+              << " " << std::left << std::setw(16) << name
+              << DIM << "│" << RESET
+              << " " << std::right << std::fixed << std::setprecision(prec) << std::setw(10) << pinn_val << " "
+              << DIM << "│" << RESET
+              << " " << std::setw(10) << fdm_val << " "
+              << DIM << "│" << RESET
+              << " " << dcolor << std::setw(7) << diff << " " << unit
+              << RESET << " "
+              << DIM << "│" << RESET << "  │\n";
   };
 
-  row("Inj Pressure", r.p_inj_psi, fdm.p_inj, "psi");
-  row("Prod Pressure", r.p_prod_psi, fdm.p_prod, "psi");
+  row("Injector pressure", r.p_inj_psi, fdm.p_inj, 0, "psi");
+  row("Producer pressure", r.p_prod_psi, fdm.p_prod, 0, "psi");
 
   auto sg_row = [&](const std::string& name, double pinn_val, double fdm_val) {
     double diff = std::abs(pinn_val - fdm_val);
-    const char* color = (diff < 0.005) ? GREEN : (diff < 0.02 ? YELLOW : RED);
-    std::cout << " │ " << std::left << std::setw(18) << name << " │"
-              << std::right << std::fixed << std::setprecision(1)
-              << std::setw(9) << (pinn_val * 100.0) << "% │"
-              << std::setw(9) << (fdm_val * 100.0) << "% │"
-              << color << std::setw(7) << (diff * 100.0) << "%" << RESET << " │\n";
+    const char* dcolor = (diff < 0.005) ? GREEN : (diff < 0.02 ? YELLOW : RED);
+    std::cout << "  │  " << DIM << "│" << RESET
+              << " " << std::left << std::setw(16) << name
+              << DIM << "│" << RESET
+              << " " << std::right << std::fixed << std::setprecision(1) << std::setw(9) << (pinn_val * 100.0) << "% "
+              << DIM << "│" << RESET
+              << " " << std::setw(9) << (fdm_val * 100.0) << "% "
+              << DIM << "│" << RESET
+              << " " << dcolor << std::setw(6) << (diff * 100.0) << "%  "
+              << RESET
+              << DIM << "│" << RESET << "  │\n";
   };
 
-  sg_row("Prod Sg", r.sg_prod, fdm.sg_prod);
+  sg_row("Producer Sg", r.sg_prod, fdm.sg_prod);
 
-  std::cout << " └────────────────────┴────────────┴────────────┴──────────┘\n\n";
+  std::cout << "  │  " << DIM << "└──────────────────┴────────────┴────────────┴──────────┘" << RESET << "  │\n";
 
   // ── Verdict ────────────────────────────────────────────────────────
+  std::cout << "  ├─────────────────────────────────────────────────────────────────────┤\n";
+
   bool all_pass =
     std::abs(r.p_inj_psi - fdm.p_inj) < 5.0 &&
     std::abs(r.p_prod_psi - fdm.p_prod) < 5.0 &&
     std::abs(r.sg_prod - fdm.sg_prod) < 0.005;
 
   if (all_pass) {
-    std::cout << GREEN << " ✓ All targets matched within tolerance.\n" << RESET;
+    std::cout << "  │  " << BG_GREEN << WHITE << BOLD << "  ✓ ALL TARGETS MATCHED  " << RESET
+              << "                                                              │\n";
   } else {
-    std::cout << YELLOW << " ⚠ Results outside tolerance — more training may help.\n" << RESET;
+    std::cout << "  │  " << BG_YELLOW << WHITE << BOLD << "  ⚠ OUTSIDE TOLERANCE   " << RESET
+              << "  " << DIM << "More training may help                                      " << RESET << "│\n";
   }
+
+  std::cout << "  └─────────────────────────────────────────────────────────────────────┘\n\n";
+
+  // ── Timing ─────────────────────────────────────────────────────────
+  std::cout << "  " << DIM << "Total time: " << RESET
+            << BOLD << format_time(elapsed_ms() / 1000.0) << RESET << "\n\n";
+}
+
+// ── Misc ──────────────────────────────────────────────────────────────────
+void Terminal::separator() {
+  int w = width() - 4;
+  if (w < 0) w = 0;
+  std::cout << DIM << "  " << std::string(static_cast<std::size_t>(w), '-') << RESET << "\n";
 }
 
 void Terminal::error(const std::string& msg) {
-  std::cerr << RED << "Error: " << RESET << msg << "\n";
+  std::cerr << RED << BOLD << "  ✗ " << RESET << RED << msg << RESET << "\n";
 }
 
 void Terminal::success(const std::string& msg) {
-  std::cout << GREEN << "✓ " << RESET << msg << "\n";
+  std::cout << GREEN << BOLD << "  ✓ " << RESET << GREEN << msg << RESET << "\n";
 }
 
 } // namespace haql

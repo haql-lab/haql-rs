@@ -134,6 +134,62 @@ CollocationSampler::CollocationSet CollocationSampler::sample_with_well_refineme
   return {std::move(interior), std::move(boundary), std::move(initial)};
 }
 
+Tensor CollocationSampler::sample_rar(
+  Index n,
+  const std::function<Real(Real, Real, Real)>& residual_fn,
+  Real xmin, Real xmax, Real ymin, Real ymax, Real tmin, Real tmax,
+  Index pool_factor, Real keep_uniform)
+{
+  if (n <= 0) return Tensor({0, 3});
+  if (pool_factor < 1) pool_factor = 1;
+
+  std::uniform_real_distribution<Real> dist_x(xmin, xmax);
+  std::uniform_real_distribution<Real> dist_y(ymin, ymax);
+  std::uniform_real_distribution<Real> dist_t(tmin, tmax);
+
+  Index n_uniform = static_cast<Index>(keep_uniform * static_cast<Real>(n));
+  if (n_uniform < 0) n_uniform = 0;
+  if (n_uniform > n) n_uniform = n;
+  Index n_adaptive = n - n_uniform;
+
+  // Build candidate pool and score by |residual|.
+  Index pool_size = pool_factor * n_adaptive;
+  struct Cand { Real x, y, t, score; };
+  std::vector<Cand> pool;
+  pool.reserve(static_cast<size_t>(pool_size));
+
+  for (Index i = 0; i < pool_size; ++i) {
+    Real x = dist_x(rng_);
+    Real y = dist_y(rng_);
+    Real t = dist_t(rng_);
+    Real s = std::abs(residual_fn(x, y, t));
+    pool.push_back({x, y, t, s});
+  }
+
+  // Partial sort: highest-residual candidates first.
+  Index keep = std::min<Index>(n_adaptive, static_cast<Index>(pool.size()));
+  std::partial_sort(
+    pool.begin(),
+    pool.begin() + static_cast<std::ptrdiff_t>(keep),
+    pool.end(),
+    [](const Cand& a, const Cand& b) { return a.score > b.score; });
+
+  Tensor out({n, 3});
+  Index row = 0;
+  for (Index i = 0; i < keep && row < n; ++i, ++row) {
+    out.at(row, 0) = pool[i].x;
+    out.at(row, 1) = pool[i].y;
+    out.at(row, 2) = pool[i].t;
+  }
+  // Remaining rows: fresh uniform points for global coverage.
+  for (; row < n; ++row) {
+    out.at(row, 0) = dist_x(rng_);
+    out.at(row, 1) = dist_y(rng_);
+    out.at(row, 2) = dist_t(rng_);
+  }
+  return out;
+}
+
 Tensor CollocationSampler::grid_2d(Index nx, Index ny,
                                     Real xmin, Real xmax,
                                     Real ymin, Real ymax) {

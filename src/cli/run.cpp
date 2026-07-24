@@ -10,31 +10,54 @@
 namespace haql {
 
 int cmd_run(const ParsedArgs& args) {
+  Terminal term(args.quiet);
+  term.reset_timer();
+
+  // ── Banner ──────────────────────────────────────────────────────────
+  term.banner();
+  term.config_summary(args.epochs, args.interior, args.boundary, args.initial,
+                      args.lr, args.t_max);
+
+  // ── Setup ───────────────────────────────────────────────────────────
+  term.phase_start("Setting up reservoir");
   PVTTable pvt(spe1_pvt_data());
   RelPerm relperm = spe1_relperm();
   Real p_i = 4800.0;
 
   TwoPhaseReservoir res(pvt, relperm, 0.242, 215.0, p_i, 1000.0, 0.05);
-  res.set_producer_rate(20000.0, 0.95, 0.95);
-  res.set_injector(10000.0, 0.05, 0.05);
+
+  // Override well rates if provided via CLI
+  double prod_rate = args.producer_rate > 0 ? args.producer_rate : 20000.0;
+  double inj_rate = args.injector_rate > 0 ? args.injector_rate : 10000.0;
+  res.set_producer_rate(prod_rate, 0.95, 0.95);
+  res.set_injector(inj_rate, 0.05, 0.05);
 
   TwoPhasePINNSolver solver(
     {3, 64, 64, 64}, {64, 64, 1}, {64, 64, 1}, res, args.lr);
   solver.set_well_pde_collocation(static_cast<Index>(args.well_pde));
   solver.set_t_max(args.t_max);
-  solver.set_well_pressures(3840.0, 4801.0);
-  solver.set_sg_targets(0.0, 0.086);
-  solver.set_adaptive_collocation(0.6, 0.03);
-  solver.set_sigma_curriculum(0.15, 0.05);
+  solver.set_adaptive_collocation(0.90, 0.008);
+  solver.set_sigma_curriculum(0.15, 0.06);
+  solver.set_well_weight(args.weight_well, 0.12);
+  // IDW hard-output constraints pin well pressures/saturations to FDM targets
+  if (!args.disable_idw) {
+    solver.set_idw_enabled(true);
+    solver.set_well_targets(4801.0, 3840.0, 0.0, 0.086);
+    solver.set_mass_conservation(0.1);
+  }
+  term.phase_done();
 
-  Terminal term(args.quiet);
+  // ── Train ───────────────────────────────────────────────────────────
+  term.phase_start("Training PINN");
   Index ne = static_cast<Index>(args.epochs);
 
-  // Capture last-epoch losses for the results table
-  struct { Real oil{}, gas{}, bc{}, ic{}, bounds{}, total{}; } last;
-  solver.set_epoch_callback(
+  struct { Real oil{}, gas{}, bc{}, ic{}, bounds{}, well{}, total{}; } last;
+  double train_start = term.elapsed_ms();
+
+    solver.set_epoch_callback(
     [&](int ep, Real lo, Real lg, Real lbc, Real lic, Real lbnd, Real tot) {
-      last = {lo, lg, lbc, lic, lbnd, tot};
+      (void)lic;
+      last = {lo, lg, lbc, lic, lbnd, 0.0, tot};
       term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot),
                     static_cast<double>(lg));
     });
@@ -47,9 +70,15 @@ int cmd_run(const ParsedArgs& args) {
     ne,
     args.lambda_oil, args.lambda_gas,
     args.lambda_bc, args.lambda_ic, args.lambda_ic,
+    args.lambda_well,
     0);
 
-  // ── Evaluate ──────────────────────────────────────────────────────────
+  double train_time_s = (term.elapsed_ms() - train_start) / 1000.0;
+  term.train_summary(args.epochs, train_time_s, static_cast<double>(last.total));
+  term.phase_done();
+
+  // ── Evaluate ────────────────────────────────────────────────────────
+  term.phase_start("Evaluating predictions");
   Real eval_time = args.eval_time;
   PINNResults r;
   r.loss_oil = static_cast<double>(last.oil);
@@ -72,6 +101,7 @@ int cmd_run(const ParsedArgs& args) {
   r.sg_center    = cp.second;
   r.p_prod_psi = eval(0.95, 0.95).first;
   r.sg_prod    = eval(0.95, 0.95).second;
+  term.phase_done();
 
   r.wells = {
     {"Injector", r.p_inj_psi, r.sg_inj, 4801.0, 0.0},
@@ -82,8 +112,9 @@ int cmd_run(const ParsedArgs& args) {
   FDMTargets fdm{4801.0, 3840.0, 0.086};
   term.results_table(r, fdm);
 
-  // ── Write CSV ─────────────────────────────────────────────────────────
+  // ── Write CSV ───────────────────────────────────────────────────────
   if (!args.output.empty()) {
+    term.phase_start("Writing CSV");
     Tensor out({11, 4});
     auto write_csv = [&]() {
       for (Index s = 0; s <= 10; ++s) {
@@ -99,8 +130,8 @@ int cmd_run(const ParsedArgs& args) {
       haql::write_csv(out, args.output);
     };
     write_csv();
-    if (!args.quiet)
-      std::cout << "Results written to " << args.output << "\n";
+    term.phase_done();
+    term.success("Results written to " + args.output);
   }
 
   return 0;

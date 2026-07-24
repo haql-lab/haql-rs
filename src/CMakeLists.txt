@@ -18,6 +18,8 @@ set(HAQL_SOURCES
   cli/terminal.cpp
   cli/run.cpp
   cli/predict.cpp
+  cli/validate.cpp
+  cli/status.cpp
 )
 
 set(HAQL_HEADERS
@@ -39,6 +41,8 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/cli/terminal.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/run.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/predict.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/validate.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/status.h
 )
 
 # ── Core library ──────────────────────────────────────────────────────────
@@ -55,7 +59,9 @@ endif()
 
 # ── Main CLI ──────────────────────────────────────────────────────────────
 add_executable(haql main.cpp)
+set_target_properties(haql PROPERTIES OUTPUT_NAME haql-rs)
 target_link_libraries(haql PRIVATE haql_core)
+install(TARGETS haql DESTINATION bin RENAME haql-rs)
 
 # ── Interactive test interface ────────────────────────────────────────────
 add_executable(test_haql ../tools/test_interface.cpp)
@@ -84,3 +90,7 @@ target_link_libraries(benchmark_spe1_2p PRIVATE haql_core)
 # ── Two-phase FDM reference solver ────────────────────────────────
 add_executable(benchmark_fdm_2p ../tools/benchmark_fdm_2p.cpp)
 target_link_libraries(benchmark_fdm_2p PRIVATE haql_core)
+
+# ── Adaptive collocation (RAR) benchmark ──────────────────────────
+add_executable(benchmark_adaptive ../tools/benchmark_adaptive.cpp)
+target_link_libraries(benchmark_adaptive PRIVATE haql_core)

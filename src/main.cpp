@@ -3,8 +3,10 @@
 /// ────────────────────────────────────────────────────────────────────────
 
 #include "haql/cli/cli.h"
-#include "haql/cli/run.h"
 #include "haql/cli/predict.h"
+#include "haql/cli/run.h"
+#include "haql/cli/status.h"
+#include "haql/cli/validate.h"
 #include <cstdlib>
 #include <iostream>
 
@@ -20,13 +22,13 @@ int main(int argc, char* argv[]) {
   case haql::Command::RUN:
     return haql::cmd_run(args);
   case haql::Command::VALIDATE:
-    std::cerr << "validate: not yet implemented\n";
-    return 1;
+    return haql::cmd_validate(args);
   case haql::Command::PREDICT:
     return haql::cmd_predict(args);
+  case haql::Command::CHAT:
+    return haql::cmd_chat();
   case haql::Command::STATUS:
-    std::cerr << "status: not yet implemented\n";
-    return 1;
+    return haql::cmd_status(args);
   default:
     haql::print_usage(argv[0], haql::Command::NONE);
     return 1;

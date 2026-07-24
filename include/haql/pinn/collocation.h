@@ -2,6 +2,7 @@
 #define HAQL_PINN_COLLOCATION_H
 
 #include "haql/core/tensor.h"
+#include <functional>
 #include <random>
 #include <vector>
 
@@ -43,6 +44,26 @@ public:
     Real xmin, Real xmax, Real ymin, Real ymax, Real tmin, Real tmax,
     const std::vector<std::pair<Real,Real>>& wells,
     Real cluster_ratio = 0.5, Real cluster_sigma = 0.02);
+
+  /// Residual-based Adaptive Refinement (RAR).
+  ///
+  /// Draws a large uniform pool of candidate points, scores each with the
+  /// user-supplied residual functional |r(x,y,t)|, and keeps the top-`n`
+  /// candidates (optionally mixing in a fraction of uniform points to retain
+  /// global coverage). This concentrates collocation where the PDE is worst
+  /// resolved — e.g. localized well sources — which uniform random sampling
+  /// cannot achieve.
+  ///
+  /// @param n             Number of interior points to return.
+  /// @param residual_fn   Functional returning the absolute PDE residual at (x,y,t).
+  /// @param pool_factor   Candidate pool size = pool_factor * n.
+  /// @param keep_uniform  Fraction (0-1) of returned points drawn uniformly.
+  Tensor sample_rar(
+    Index n,
+    const std::function<Real(Real, Real, Real)>& residual_fn,
+    Real xmin, Real xmax, Real ymin, Real ymax, Real tmin, Real tmax,
+    Index pool_factor = 5,
+    Real keep_uniform = 0.2);
 
   /// Generate Latin Hypercube points in the interior.
   Tensor latin_hypercube(Index n, const std::vector<Real>& lo,

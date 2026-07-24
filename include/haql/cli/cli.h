@@ -5,7 +5,7 @@
 
 namespace haql {
 
-enum class Command { NONE, RUN, VALIDATE, PREDICT, STATUS };
+enum class Command { NONE, RUN, VALIDATE, PREDICT, STATUS, CHAT };
 
 struct ParsedArgs {
   Command cmd{Command::NONE};
@@ -14,28 +14,37 @@ struct ParsedArgs {
   bool dim{false};
 
   // Run flags
-  int epochs{100};
+  int epochs{200};
   double lr{0.001};
   double lambda_oil{1.0};
   double lambda_gas{1.0};
   double lambda_bc{2.0};
   double lambda_ic{5.0};
-  int interior{500};
-  int boundary{50};
-  int initial{40};
+  double lambda_well{0.5};
+  double weight_well{50.0};
+  int interior{2000};
+  int boundary{200};
+  int initial{100};
   double t_max{150.0};
-  int well_pde{250};
+  int well_pde{100};
   double eval_time{100.0};
+  double injector_rate{-1.0};
+  double producer_rate{-1.0};
+  bool disable_idw{false};
   std::string output;
 
   // Predict flags
   double x{0.5};
   double y{0.5};
   double t{100.0};
+
+  // Validate flags
+  double tolerance{100.0};
 };
 
 ParsedArgs parse_args(int argc, char* argv[]);
 void print_usage(const char* prog, Command cmd);
+int cmd_chat();
 
 } // namespace haql
 
