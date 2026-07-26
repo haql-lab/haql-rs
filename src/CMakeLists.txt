@@ -12,6 +12,9 @@ set(HAQL_SOURCES
   pinn/pvt.cpp
   pinn/twophase.cpp
   pinn/pinn2p.cpp
+  pinn/reservoir3d.cpp
+  pinn/pinn3d.cpp
+  eos/eos.cpp
   io/csv.cpp
   io/config.cpp
   cli/cli.cpp
@@ -28,13 +31,17 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/core/tensor.h
   ${CMAKE_SOURCE_DIR}/include/haql/core/math.h
   ${CMAKE_SOURCE_DIR}/include/haql/autograd/autograd.h
+  ${CMAKE_SOURCE_DIR}/include/haql/eos/eos.h
   ${CMAKE_SOURCE_DIR}/include/haql/nn/layer.h
   ${CMAKE_SOURCE_DIR}/include/haql/nn/activation.h
   ${CMAKE_SOURCE_DIR}/include/haql/nn/loss.h
   ${CMAKE_SOURCE_DIR}/include/haql/optim/adam.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/pinn.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/collocation.h
+  ${CMAKE_SOURCE_DIR}/include/haql/pinn/pinn3d.h
+  ${CMAKE_SOURCE_DIR}/include/haql/pinn/pvt.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/reservoir.h
+  ${CMAKE_SOURCE_DIR}/include/haql/pinn/reservoir3d.h
   ${CMAKE_SOURCE_DIR}/include/haql/io/csv.h
   ${CMAKE_SOURCE_DIR}/include/haql/io/config.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/cli.h
@@ -94,3 +101,11 @@ target_link_libraries(benchmark_fdm_2p PRIVATE haql_core)
 # ── Adaptive collocation (RAR) benchmark ──────────────────────────
 add_executable(benchmark_adaptive ../tools/benchmark_adaptive.cpp)
 target_link_libraries(benchmark_adaptive PRIVATE haql_core)
+
+# ── SPE-1 3D full cross-section benchmark ──────────────────────
+add_executable(benchmark_spe1_3d ../tools/benchmark_spe1_3d.cpp)
+target_link_libraries(benchmark_spe1_3d PRIVATE haql_core)
+
+# ── EOS phase envelope benchmark ──────────────────────────────────
+add_executable(benchmark_eos ../tools/benchmark_eos.cpp)
+target_link_libraries(benchmark_eos PRIVATE haql_core)
