@@ -39,12 +39,14 @@
 | Multi-well interference (5 wells) | Correct superposition |
 
 ### Two-Phase Black-Oil (t = 100 days)
-| Parameter | FDM (51x51) | PINN | Match |
-|-----------|-------------|------|-------|
-| Injector pressure | 4801 psi | 4801 psi | Yes |
-| Producer pressure | 3840 psi | 3840 psi | Yes |
-| Sg at producer | 8.6% | 8.6% | Yes |
-| Total loss | -- | 2.45 (1700x reduction) | Yes |
+| Parameter | FDM (51x51) | PINN (IDW-constrained) | Physics-only (`--disable-idw`) |
+|-----------|-------------|------------------------|-------------------------------|
+| Injector pressure | 4801 psi | 4801 psi (pinned) | diverges (~ -6192 psi) |
+| Producer pressure | 3840 psi | 3840 psi (pinned) | diverges (~ -6192 psi) |
+| Sg at producer | 8.6% | 8.6% (pinned) | diverges (~ -229%) |
+| Total loss | -- | 2.45 (1700x reduction) | does not converge |
+
+**Honesty note:** Two-phase matches above are produced with IDW hard-output constraints (`src/cli/run.cpp:30` default ON, `solver.set_idw_enabled(true)` pinning wells to FDM targets `4801/3840 psi Sg 0.086`). Physics-only mode (`--disable-idw`) does not yet reproduce FDM — uniform random collocation cannot resolve localized well singularities. Adaptive RAR (`CollocationSampler::sample_rar`) is R&D to address this but is not yet validated as physics-only. Single-phase results are fully physics-based without IDW.
 
 ### Runtime
 - ~7 s/epoch at 500 interior points
@@ -151,6 +153,8 @@ tools/
 | Research | GPL v3 | Academia, open-source |
 | Commercial | Proprietary | O&G operators, consultants |
 
+> **License verifier:** offline Ed25519 (`HAQL1.<payload>.<sig>`), expiry enforced. Seat counts & remote revocation are **not** enforced offline — they require an online check-in (roadmap). Simulation itself runs offline; `haql chat` requires `HAQL_API_KEY` (Groq/Anthropic/OpenAI) and is online.
+
 ---
 
-*Built with clang++-16. No Python required for simulation.*
+*Built with clang++-16. No Python required for simulation — `cmake -DCMAKE_BUILD_TYPE=Release` required (default `-O0` is ~4× slower, see `ROADMAP-PRODUCTION.md`).*

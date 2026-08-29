@@ -1,0 +1,44 @@
+# PUNQ-S3 imported from punq_s3.DATA
+# Units: p psia, k md, h ft, rates STB/day (oil) / Mscf/day (gas)
+p_init: 3400.6
+porosity: 0.21
+permeability: 215.0
+thickness: 256.0
+t_max: 365.0
+eval_time: 365.0
+wells:
+  - name: Aquifer-1-proxy
+    x: 0.5
+    y: 0.982
+    kind: injector
+    rate: 500.0
+  - name: PRO-1
+    x: 0.5
+    y: 0.768
+    kind: producer
+    rate: 629.0
+  - name: PRO-4
+    x: 0.447
+    y: 0.589
+    kind: producer
+    rate: 629.0
+  - name: PRO-5
+    x: 0.868
+    y: 0.375
+    kind: producer
+    rate: 629.0
+  - name: PRO-11
+    x: 0.553
+    y: 0.839
+    kind: producer
+    rate: 629.0
+  - name: PRO-12
+    x: 0.763
+    y: 0.411
+    kind: producer
+    rate: 629.0
+  - name: PRO-15
+    x: 0.868
+    y: 0.768
+    kind: producer
+    rate: 629.0

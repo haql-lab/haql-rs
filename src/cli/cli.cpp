@@ -19,6 +19,7 @@ ParsedArgs parse_args(int argc, char* argv[]) {
   }
 
   const char* cmd_str = argv[1];
+  int flag_start = 2;
   if (match(cmd_str, "run"))         args.cmd = Command::RUN;
   else if (match(cmd_str, "validate")) args.cmd = Command::VALIDATE;
   else if (match(cmd_str, "predict")) args.cmd = Command::PREDICT;
@@ -28,13 +29,17 @@ ParsedArgs parse_args(int argc, char* argv[]) {
     args.cmd = Command::NONE;
     args.help = true;
     return args;
+  } else if (cmd_str[0] == '-') {
+    // Bare flags with no command: treat as `run` and parse from argv[1]
+    args.cmd = Command::RUN;
+    flag_start = 1;
   } else {
     // Default to chat on unrecognized command
     args.cmd = Command::CHAT;
     return args;
   }
 
-  for (int i = 2; i < argc; ++i) {
+  for (int i = flag_start; i < argc; ++i) {
     const char* a = argv[i];
     if (match(a, "--help") || match(a, "-h")) {
       args.help = true;
@@ -80,6 +85,17 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.permeability = std::atof(argv[++i]);
     } else if (match(a, "--p-init") && i + 1 < argc) {
       args.p_init = std::atof(argv[++i]);
+    } else if (match(a, "--pvt") && i + 1 < argc) {
+      std::string v = argv[++i];
+      args.pvt = (v == "punq") ? 1 : 0;
+    } else if (match(a, "--x-inj") && i + 1 < argc) {
+      args.x_inj = std::atof(argv[++i]);
+    } else if (match(a, "--y-inj") && i + 1 < argc) {
+      args.y_inj = std::atof(argv[++i]);
+    } else if (match(a, "--x-prod") && i + 1 < argc) {
+      args.x_prod = std::atof(argv[++i]);
+    } else if (match(a, "--y-prod") && i + 1 < argc) {
+      args.y_prod = std::atof(argv[++i]);
     } else if (match(a, "--disable-idw")) {
       args.disable_idw = true;
     } else if (match(a, "--target-inj") && i + 1 < argc) {
@@ -90,6 +106,12 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.target_sg = std::atof(argv[++i]);
     } else if (match(a, "--grid") && i + 1 < argc) {
       args.grid = std::atoi(argv[++i]);
+    } else if (match(a, "--rar-interval") && i + 1 < argc) {
+      args.rar_interval = static_cast<int>(std::atol(argv[++i]));
+    } else if (match(a, "--grad-clip") && i + 1 < argc) {
+      args.grad_clip = std::atof(argv[++i]);
+    } else if (match(a, "--no-cosine-decay")) {
+      args.cosine_decay = false;
     } else if (match(a, "--x") && i + 1 < argc) {
       args.x = std::atof(argv[++i]);
     } else if (match(a, "--y") && i + 1 < argc) {
@@ -152,8 +174,16 @@ void print_usage(const char* prog, Command cmd) {
              << "  --porosity <v>      Override porosity (default: 0.242)\n"
              << "  --permeability <v>  Override permeability in md (default: 215)\n"
              << "  --p-init <v>        Override initial pressure in psi (default: 4800)\n"
-             << "  --disable-idw       Disable hard well constraints\n"
-             << "  --quiet            Suppress progress bar\n\n"
+              << "  --pvt <spe1|punq>   PVT table (default: spe1, punq = PUNQ-S3)\n"
+              << "  --x-inj <v>         Injector x (default: 0.05)\n"
+              << "  --y-inj <v>         Injector y (default: 0.05)\n"
+              << "  --x-prod <v>        Producer x (default: 0.95)\n"
+              << "  --y-prod <v>        Producer y (default: 0.95)\n"
+<< "  --disable-idw       Disable hard well constraints\n"
+              << "  --rar-interval <n>  RAR adaptive sampling frequency (default: 0=off)\n"
+              << "  --grad-clip <v>     Gradient clipping threshold (default: 0=off)\n"
+              << "  --no-cosine-decay   Disable cosine LR decay (enabled by default)\n"
+              << "  --quiet            Suppress progress bar\n\n"
             << "Predict options:\n"
             << "  --x <val>  X coordinate (default: 0.5)\n"
             << "  --y <val>  Y coordinate (default: 0.5)\n"

@@ -1,4 +1,6 @@
 # Enhanced Oil Recovery (EOR)
+Enhanced Oil Recovery (EOR) comprises tertiary recovery methods — waterflooding, gas injection, chemical flooding, thermal, and microbial methods — that mobilise oil left behind by primary and secondary recovery.
+
 
 ## Recovery Mechanisms
 

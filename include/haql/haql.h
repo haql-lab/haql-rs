@@ -5,6 +5,7 @@
 #include "haql/core/tensor.h"
 #include "haql/core/math.h"
 #include "haql/eos/eos.h"
+#include "haql/rag/rag.h"
 #include "haql/autograd/autograd.h"
 #include "haql/nn/layer.h"
 #include "haql/nn/activation.h"

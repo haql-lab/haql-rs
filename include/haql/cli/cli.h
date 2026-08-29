@@ -33,12 +33,20 @@ struct ParsedArgs {
   double p_init{-1.0};
   double injector_rate{-1.0};
   double producer_rate{-1.0};
+  int pvt{0};
+  double x_inj{0.05};
+  double y_inj{0.05};
+  double x_prod{0.95};
+  double y_prod{0.95};
   bool disable_idw{false};
   double target_inj_psi{-1.0};
   double target_prod_psi{-1.0};
   double target_sg{-1.0};
   std::string output;
   int grid{0};
+  int rar_interval{0};
+  double grad_clip{0.0};
+  bool cosine_decay{true};
 
   // Predict flags
   double x{0.5};

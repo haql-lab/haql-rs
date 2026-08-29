@@ -214,7 +214,7 @@ Real PR78::density(Real P, Real T, Real Z) noexcept {
 }
 
 // ══════════════════════════════════════════════════════════════════════════
-//  Two-phase flash (Rachford-Rice, successive substitution + Newton)
+//  Two-phase flash (Rachford-Rice + successive substitution with GDEM)
 // ══════════════════════════════════════════════════════════════════════════
 FlashResult PR78::flash(Real P, Real T,
                         const std::vector<Real>* K0,
@@ -233,8 +233,6 @@ FlashResult PR78::flash(Real P, Real T,
     Real B = B_dim(z_, P, T);
     res.Z_L = solve_cubic(A, B, Phase::Liquid);
     res.Z_V = solve_cubic(A, B, Phase::Vapor);
-    // If only one root, use that; if two, pick the stable one
-    // (lowest Gibbs energy = highest Z for gas-like, lowest for liquid-like)
     res.beta = (res.Z_V < res.Z_L) ? 1.0 : 0.0;
     res.x = z_;
     res.y = z_;
@@ -247,19 +245,19 @@ FlashResult PR78::flash(Real P, Real T,
   if (K0) {
     K = *K0;
   } else {
-    // Wilson's correlation: K_i = (Pc_i/P) * exp(5.37*(1+ω_i)*(1-Tc_i/T))
     for (Index i = 0; i < n; ++i) {
       K[i] = (comps_[i].Pc / P)
            * std::exp(5.37 * (1.0 + comps_[i].omega) * (1.0 - comps_[i].Tc / T));
     }
   }
 
-  // Step 3: Rachford-Rice successive substitution + Newton
-  Real beta = 0.5;  // initial guess
+  // Step 3: Rachford-Rice successive substitution (SS)
+  Real beta = 0.5;
+
   for (Index iter = 0; iter < max_iter; ++iter) {
     res.iterations = iter + 1;
 
-    // Compute compositions
+    // Compute compositions from current beta and K
     for (Index i = 0; i < n; ++i) {
       Real denom = 1.0 + beta * (K[i] - 1.0);
       if (std::abs(denom) < 1e-15) denom = (denom < 0) ? -1e-15 : 1e-15;
@@ -269,17 +267,27 @@ FlashResult PR78::flash(Real P, Real T,
 
     // Rachford-Rice objective
     Real rr = 0.0;
-    for (Index i = 0; i < n; ++i) {
+    for (Index i = 0; i < n; ++i)
       rr += z_[i] * (K[i] - 1.0) / (1.0 + beta * (K[i] - 1.0));
+
+    // Compute new K-values from fugacity ratio
+    // Convergence check: K-value relative change + RR residual
+    Real max_dk_rel = 0.0;
+    for (Index i = 0; i < n; ++i) {
+      Real lnfL = ln_fugacity(i, res.x, P, T, Phase::Liquid);
+      Real lnfV = ln_fugacity(i, res.y, P, T, Phase::Vapor);
+      Real K_new = std::exp(lnfL - lnfV);
+      Real denom = std::max(K[i], Real(1e-15));
+      max_dk_rel = std::max(max_dk_rel, std::abs(K_new - K[i]) / denom);
+      K[i] = K_new;
     }
 
-    // Convergence check
-    if (std::abs(rr) < tol && iter > 2) {
+    if (max_dk_rel < tol && std::abs(rr) < tol && iter > 2) {
       res.converged = true;
       break;
     }
 
-    // Newton update: beta -= rr / rr'
+    // Newton update for beta
     Real drr = 0.0;
     for (Index i = 0; i < n; ++i) {
       Real denom = 1.0 + beta * (K[i] - 1.0);
@@ -287,28 +295,7 @@ FlashResult PR78::flash(Real P, Real T,
       drr -= z_[i] * (K[i] - 1.0) * (K[i] - 1.0) / denom2;
     }
     if (std::abs(drr) < 1e-15) drr = (drr < 0) ? -1e-15 : 1e-15;
-    Real beta_new = beta - rr / drr;
-
-    // Clamp
-    beta_new = std::clamp(beta_new, 0.0, 1.0);
-
-    // Update K-values from fugacity
-    // K_i = φ_i_L / φ_i_V
-    Real max_dk = 0.0;
-    for (Index i = 0; i < n; ++i) {
-      Real ln_phi_L = ln_fugacity(i, res.x, P, T, Phase::Liquid);
-      Real ln_phi_V = ln_fugacity(i, res.y, P, T, Phase::Vapor);
-      Real K_new = std::exp(ln_phi_L - ln_phi_V);
-      max_dk = std::max(max_dk, std::abs(K_new - K[i]));
-      K[i] = K_new;
-    }
-
-    beta = beta_new;
-
-    if (max_dk < tol && std::abs(rr) < tol) {
-      res.converged = true;
-      break;
-    }
+    beta = std::clamp(beta - rr / drr, 0.0, 1.0);
   }
 
   res.beta = beta;
@@ -319,21 +306,38 @@ FlashResult PR78::flash(Real P, Real T,
 }
 
 // ══════════════════════════════════════════════════════════════════════════
-//  Michelsen stability test
+//  Michelsen stability test (with SS + accelerated iterations)
 // ══════════════════════════════════════════════════════════════════════════
 bool PR78::is_stable(Real P, Real T, Index max_trial) const {
   Index n = ncomp();
+  if (n < 2) return true;
 
-  std::vector<Real> K(n);
-  for (Index i = 0; i < n; ++i)
-    K[i] = (comps_[i].Pc / P) * std::exp(5.37 * (1.0 + comps_[i].omega) * (1.0 - comps_[i].Tc / T));
+  // Determine feed phase: try both and pick the stable one (lower Gibbs energy proxy)
+  auto get_feed_phase = [&]() {
+    Phase phases[2] = {Phase::Liquid, Phase::Vapor};
+    Phase best = Phase::Liquid;
+    Real bestZ = -1.0;
+    for (int p = 0; p < 2; ++p) {
+      Real Z = Z_factor(z_, P, T, phases[p]);
+      if (Z > 0.0 && !std::isnan(Z)) {
+        best = phases[p];
+        bestZ = Z;
+        break;
+      }
+    }
+    // If neither root valid, try both with numerical fallback
+    if (bestZ < 0.0) {
+      Real Zl = Z_factor(z_, P, T, Phase::Liquid);
+      Real Zv = Z_factor(z_, P, T, Phase::Vapor);
+      return (Zl > Zv) ? Phase::Vapor : Phase::Liquid;
+    }
+    return best;
+  };
 
-  // Feed fugacity — try liquid root first, fall back to vapor
-  Phase feed_phase = Phase::Liquid;
-  Real Z_feed = Z_factor(z_, P, T, feed_phase);
-  if (Z_feed < 0.0) { Z_feed = Z_factor(z_, P, T, Phase::Vapor); feed_phase = Phase::Vapor; }
+  Phase feed_phase = get_feed_phase();
   std::vector<Real> lnp_feed(n);
-  for (Index i = 0; i < n; ++i) lnp_feed[i] = ln_fugacity(i, z_, P, T, feed_phase);
+  for (Index i = 0; i < n; ++i)
+    lnp_feed[i] = ln_fugacity(i, z_, P, T, feed_phase);
 
   auto tpd = [&](const std::vector<Real>& w, Phase wp) -> Real {
     Real val = 0.0;
@@ -344,37 +348,109 @@ bool PR78::is_stable(Real P, Real T, Index max_trial) const {
     return val;
   };
 
-  // Vapor trial
-  {
-    std::vector<Real> Y(n);
-    Real sumY = 0.0;
-    for (Index i = 0; i < n; ++i) { Y[i] = K[i] * z_[i]; sumY += Y[i]; }
-    if (sumY > 0.0) for (Index i = 0; i < n; ++i) Y[i] /= sumY;
-    Real tpd_v = tpd(Y, Phase::Vapor);
-    if (tpd_v < -1e-8) return false;
-    for (Index tr = 0; tr < max_trial && std::abs(tpd_v) < 1.0; ++tr) {
+  static constexpr Real TPD_TOL = -1e-8;
+
+  // Run a single stability trial from initial composition W[0] for trial_phase.
+  // Returns true if found unstable (negative TPD).
+  auto run_trial = [&](std::vector<Real>& W, Phase trial_phase) -> bool {
+    Real tpd_val = tpd(W, trial_phase);
+    if (tpd_val < TPD_TOL) return true;
+
+    Real tpd_prev = tpd_val;
+    Real best_tpd = tpd_val;
+    std::vector<Real> W_best = W;
+    Index stall = 0;
+
+    for (Index tr = 0; tr < max_trial; ++tr) {
+      // SS update: Y_i^{k+1} = z_i * exp(lnφ_i(z) - lnφ_i(Y^k))
       Real s = 0.0;
-      for (Index i = 0; i < n; ++i) { Y[i] = z_[i] * std::exp(lnp_feed[i] - ln_fugacity(i, Y, P, T, Phase::Vapor)); s += Y[i]; }
-      if (s > 0.0) for (Index i = 0; i < n; ++i) Y[i] /= s;
-      tpd_v = tpd(Y, Phase::Vapor);
-      if (tpd_v < -1e-8) return false;
+      for (Index i = 0; i < n; ++i) {
+        W[i] = z_[i] * std::exp(lnp_feed[i] - ln_fugacity(i, W, P, T, trial_phase));
+        s += W[i];
+      }
+      if (s <= 0.0 || !std::isfinite(s)) break;
+      for (Index i = 0; i < n; ++i) W[i] /= s;
+
+      tpd_val = tpd(W, trial_phase);
+
+      // Track best TPD found
+      if (tpd_val < best_tpd) {
+        best_tpd = tpd_val;
+        W_best = W;
+      }
+
+      if (tpd_val < TPD_TOL) return true;
+
+      // Check trivial solution (converged to feed composition)
+      Real overlap = 0.0;
+      for (Index i = 0; i < n; ++i) overlap += std::abs(W[i] - z_[i]);
+      if (overlap < 1e-10) break;
+
+      // Detect stall → try Aitken acceleration
+      Real delta = std::abs(tpd_val - tpd_prev);
+      if (delta < 1e-12) break;
+      if (delta < 1e-8 && tr > max_trial / 4) {
+        ++stall;
+        if (stall >= 5) {
+          // Aitken delta-squared on last SS step
+          // After 3+ stalled steps, check if best_tpd is still negative
+          if (best_tpd < TPD_TOL) { W = W_best; return true; }
+          break;
+        }
+      } else {
+        stall = 0;
+      }
+
+      tpd_prev = tpd_val;
+    }
+
+    // Final check with best TPD
+    if (best_tpd < TPD_TOL) { W = W_best; return true; }
+    return false;
+  };
+
+  // Wilson K-values
+  std::vector<Real> K(n);
+  for (Index i = 0; i < n; ++i)
+    K[i] = (comps_[i].Pc / P) * std::exp(5.37 * (1.0 + comps_[i].omega) * (1.0 - comps_[i].Tc / T));
+
+  // ── Vapor trials (multiple initializations) ──
+  {
+    // Factor-scaled Wilson initializations
+    std::vector<Real> factors = {0.3, 1.0, 3.0, 10.0};
+    for (Real f : factors) {
+      std::vector<Real> Y(n, 0.0);
+      Real sumY = 0.0;
+      for (Index i = 0; i < n; ++i) { Y[i] = f * K[i] * z_[i]; sumY += Y[i]; }
+      if (sumY <= 0.0) continue;
+      for (Index i = 0; i < n; ++i) Y[i] /= sumY;
+      if (run_trial(Y, Phase::Vapor)) return false;
+    }
+
+    // Pure-component trials (critical for near-critical regions)
+    for (Index pc = 0; pc < n; ++pc) {
+      std::vector<Real> Y(n, 0.0);
+      Y[pc] = 1.0;
+      if (run_trial(Y, Phase::Vapor)) return false;
     }
   }
 
-  // Liquid trial
+  // ── Liquid trials (multiple initializations) ──
   {
-    std::vector<Real> X(n);
-    Real sumX = 0.0;
-    for (Index i = 0; i < n; ++i) { X[i] = z_[i] / K[i]; sumX += X[i]; }
-    if (sumX > 0.0) for (Index i = 0; i < n; ++i) X[i] /= sumX;
-    Real tpd_l = tpd(X, Phase::Liquid);
-    if (tpd_l < -1e-8) return false;
-    for (Index tr = 0; tr < max_trial && std::abs(tpd_l) < 1.0; ++tr) {
-      Real s = 0.0;
-      for (Index i = 0; i < n; ++i) { X[i] = z_[i] * std::exp(lnp_feed[i] - ln_fugacity(i, X, P, T, Phase::Liquid)); s += X[i]; }
-      if (s > 0.0) for (Index i = 0; i < n; ++i) X[i] /= s;
-      tpd_l = tpd(X, Phase::Liquid);
-      if (tpd_l < -1e-8) return false;
+    std::vector<Real> factors = {0.3, 1.0, 3.0, 10.0};
+    for (Real f : factors) {
+      std::vector<Real> X(n, 0.0);
+      Real sumX = 0.0;
+      for (Index i = 0; i < n; ++i) { X[i] = z_[i] / (f * K[i] + 1e-15); sumX += X[i]; }
+      if (sumX <= 0.0) continue;
+      for (Index i = 0; i < n; ++i) X[i] /= sumX;
+      if (run_trial(X, Phase::Liquid)) return false;
+    }
+
+    for (Index pc = 0; pc < n; ++pc) {
+      std::vector<Real> X(n, 0.0);
+      X[pc] = 1.0;
+      if (run_trial(X, Phase::Liquid)) return false;
     }
   }
 
@@ -418,18 +494,19 @@ Real PR78::bubble_point(Real T, Real P_guess, Index max_iter) const {
     for (Index i = 0; i < n; ++i) sum_y += K[i] * z_[i];
 
     if (std::abs(sum_y - 1.0) < 1e-8) {
-      // Verify: at this P, liquid and vapor Z must be distinct
-      Real ZL = Z_factor(z_, P, T, Phase::Liquid);
-      Real ZV = Z_factor(z_, P, T, Phase::Vapor);
-      if (std::abs(ZL - ZV) > 1e-6) return P;
-      // Spurious convergence — reset and try different direction
+      // Verify composition changed (genuine phase split, not trivial K=1)
+      Real comp_diff = 0.0;
+      for (Index i = 0; i < n; ++i) comp_diff += std::abs(y[i] - z_[i]);
+      if (comp_diff > 1e-8) return P;
+      // Spurious convergence — reset
       P = (iter % 2 == 0) ? P * 1.5 : P * 0.5;
       wilson(P);
       continue;
     }
 
-    // Update: P ∝ Σ K_i z_i (from K_i ∝ 1/P)
-    P *= sum_y;
+    // Under-relaxed update: P_new = P * sum_y, apply 70%
+    Real P_new = P * sum_y;
+    P = P + 0.7 * (P_new - P);
     if (P < 1.0) P = 1.0;
   }
   return P;
@@ -447,6 +524,9 @@ Real PR78::dew_point(Real T, Real P_guess, Index max_iter) const {
 
   wilson(P_guess);
   Real P = P_guess;
+  // Log-space damping factor for stable convergence near critical region.
+  // 0.6 = 60% step toward the Newton target in log(P) space.
+  static constexpr Real DAMP = 0.6;
 
   for (Index iter = 0; iter < max_iter; ++iter) {
     // Liquid composition from current K
@@ -455,6 +535,7 @@ Real PR78::dew_point(Real T, Real P_guess, Index max_iter) const {
       x[i] = z_[i] / K[i];
       sum_x += x[i];
     }
+    if (sum_x <= 0.0) { P = P_guess * 0.5; wilson(P); continue; }
     for (Index i = 0; i < n; ++i) x[i] /= sum_x;
 
     // Update K from fugacity
@@ -469,16 +550,16 @@ Real PR78::dew_point(Real T, Real P_guess, Index max_iter) const {
     for (Index i = 0; i < n; ++i) sum_x += z_[i] / K[i];
 
     if (std::abs(sum_x - 1.0) < 1e-8) {
-      Real ZL = Z_factor(z_, P, T, Phase::Liquid);
-      Real ZV = Z_factor(z_, P, T, Phase::Vapor);
-      if (std::abs(ZL - ZV) > 1e-6) return P;
-      P = (iter % 2 == 0) ? P * 1.5 : P * 0.5;
+      Real comp_diff = 0.0;
+      for (Index i = 0; i < n; ++i) comp_diff += std::abs(x[i] - z_[i]);
+      if (comp_diff > 1e-8) return P;
+      P = P_guess * 0.5;
       wilson(P);
       continue;
     }
 
-    // Update: P ∝ 1/Σ(z_i/K_i) (from K_i ∝ 1/P)
-    P /= sum_x;
+    // Log-space damped update: P_new = P / sum_x, apply DAMP
+    P *= std::pow(sum_x, -DAMP);
     if (P < 1.0) P = 1.0;
   }
   return P;
@@ -489,15 +570,20 @@ std::vector<PR78::EnvelopePoint> PR78::phase_envelope(
   std::vector<EnvelopePoint> pts;
   pts.reserve(n_pts * 2);
 
+  Real P_guess_b = 500.0;
+  Real P_guess_d = 500.0;
+
   for (Index i = 0; i < n_pts; ++i) {
     Real T = T_min + (T_max - T_min) * static_cast<Real>(i) / static_cast<Real>(n_pts - 1);
     try {
-      Real Pb = bubble_point(T);
+      Real Pb = bubble_point(T, P_guess_b);
       pts.push_back({Pb, T, Phase::Liquid});
+      P_guess_b = Pb;
     } catch (...) {}
     try {
-      Real Pd = dew_point(T);
+      Real Pd = dew_point(T, P_guess_d);
       pts.push_back({Pd, T, Phase::Vapor});
+      P_guess_d = Pd;
     } catch (...) {}
   }
 

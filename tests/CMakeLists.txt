@@ -2,6 +2,9 @@ set(TEST_SOURCES
   test_tensor.cpp
   test_autograd.cpp
   test_pinn.cpp
+  test_rag.cpp
+  test_license.cpp
+  test_honesty.cpp
 )
 
 foreach(TEST_FILE ${TEST_SOURCES})

@@ -23,6 +23,8 @@ CollocationSampler::CollocationSet CollocationSampler::sample_2d(
     interior.at(i, 2) = dist_t(rng_);
   }
 
+  // deliberately skip boundary/initial sampling here; caller handles it
+
   Index n_per_edge = n_boundary / 4;
   if (n_per_edge == 0) n_per_edge = 1;
   Index actual_n_boundary = n_per_edge * 4;
@@ -93,7 +95,7 @@ CollocationSampler::CollocationSet CollocationSampler::sample_with_well_refineme
       interior.at(idx, 2) = dist_t(rng_);
     }
   }
-  // Fill remaining
+  // Fill remaining with uniform points
   for (; idx < n_interior; ++idx) {
     interior.at(idx, 0) = dist_x(rng_);
     interior.at(idx, 1) = dist_y(rng_);

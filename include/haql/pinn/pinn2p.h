@@ -26,6 +26,18 @@ public:
   void backward_raw(Real dL_dp, Real dL_dSg);
   std::vector<ValuePtr> parameters();
   void zero_grad();
+  void sync_weights();
+  void flush_grads();
+
+  /// Deep copy with identical sizes (weights synced separately via
+  /// sync_raw_from). Used for thread-worker evaluation models.
+  std::unique_ptr<TwoPhaseMLP> clone() const;
+
+  /// Copy raw weight mirrors from `master` (call after each optimizer step).
+  void sync_raw_from(const TwoPhaseMLP& master);
+
+  /// Add `worker`'s raw gradient accumulators into ours (thread reduction).
+  void accumulate_grads_from(const TwoPhaseMLP& worker);
 
 private:
   std::vector<std::unique_ptr<Dense>> shared_layers_;
@@ -56,7 +68,9 @@ public:
              Real lambda_bc = 1.0, Real lambda_icp = 1.0,
              Real lambda_ics = 1.0,
              Real lambda_well = 0.0,
-             Index verbose = 100);
+             Index verbose = 100,
+             Index rar_interval = 0,
+             Real grad_clip = 0.0);
 
   std::pair<Real, Real> predict(Real x, Real y, Real t);
 
@@ -109,6 +123,26 @@ public:
   using EpochCallback = std::function<void(int, Real, Real, Real, Real, Real, Real)>;
   void set_epoch_callback(EpochCallback cb) noexcept { epoch_cb_ = std::move(cb); }
 
+  void set_lr_decay(Real decay_rate, Index decay_steps) noexcept {
+    lr_decay_rate_ = decay_rate;
+    lr_decay_steps_ = decay_steps;
+  }
+
+  void set_cosine_decay(Real lr_min_ratio = 0.01) noexcept {
+    cosine_decay_ = true;
+    cosine_lr_min_ratio_ = lr_min_ratio;
+  }
+
+  /// Cap training threads (OpenMP builds; <=0 = auto, max 8).
+  void set_num_threads(Index n) noexcept { nthreads_env_ = n; }
+
+  struct Pt3 { Real x, y, t; };
+  void set_rar_points(const std::vector<Pt3>& pts) noexcept {
+    rar_points_ = pts;
+  }
+  const std::vector<Pt3>& rar_points() const noexcept { return rar_points_; }
+  void clear_rar_points() noexcept { rar_points_.clear(); }
+
 private:
   std::unique_ptr<TwoPhaseMLP> model_;
   TwoPhaseReservoir reservoir_;
@@ -136,6 +170,15 @@ private:
   Real sg_prod_target_{0.086};
 
   EpochCallback epoch_cb_;
+
+  Real lr_decay_rate_{1.0};
+  Index lr_decay_steps_{0};
+  bool cosine_decay_{false};
+  Real cosine_lr_min_ratio_{0.01};
+  Index nthreads_env_{0};
+  Real base_lr_{0.001};
+
+  std::vector<Pt3> rar_points_;
 
   /// Compute well-region weight at (x,y).
   Real well_weight(Real x, Real y,

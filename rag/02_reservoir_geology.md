@@ -1,4 +1,6 @@
 # Reservoir Geology
+Reservoir geology is the description and mapping of subsurface rock bodies that store and transmit hydrocarbons — their depositional environments, facies, structure, and heterogeneity — to build static reservoir models for simulation and field development.
+
 
 ## Depositional Systems
 

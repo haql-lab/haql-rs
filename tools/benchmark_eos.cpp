@@ -97,14 +97,14 @@ int main(int argc, char* argv[]) {
   std::cout << "  Liquid density: " << std::setprecision(4)
             << state_l.rho << " lbmol/ft³\n";
 
-  // ── Fugacity check (should be equal across phases at equilibrium) ────
-  std::cout << "\nFugacity check (ln φ_i^L vs ln φ_i^V at equilibrium):\n";
-  std::cout << "  Component   ln φ_L   ln φ_V   diff\n";
+  // ── Fugacity check (x_i·φ_i^L should equal y_i·φ_i^V at equilibrium) ────
+  std::cout << "\nFugacity check (ln f_i^L vs ln f_i^V at equilibrium):\n";
+  std::cout << "  Component   ln f_L   ln f_V   diff\n";
   std::cout << "  ──────────────────────────────────────\n";
   bool equilibrated = true;
   for (Index i = 0; i < eos.ncomp(); ++i) {
-    Real lnfL = eos.ln_fugacity(i, flash.x, P_flash, T_flash, Phase::Liquid);
-    Real lnfV = eos.ln_fugacity(i, flash.y, P_flash, T_flash, Phase::Vapor);
+    Real lnfL = std::log(flash.x[i]) + eos.ln_fugacity(i, flash.x, P_flash, T_flash, Phase::Liquid);
+    Real lnfV = std::log(flash.y[i]) + eos.ln_fugacity(i, flash.y, P_flash, T_flash, Phase::Vapor);
     Real diff = lnfL - lnfV;
     if (std::abs(diff) > 1e-3) equilibrated = false;
     std::cout << "  " << std::setw(8) << eos.component(i).name

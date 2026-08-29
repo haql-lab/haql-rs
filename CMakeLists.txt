@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(haql VERSION 0.1.0 LANGUAGES CXX)
+project(haql VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -20,23 +20,27 @@ if(MSVC)
     /HIGHENTROPYVA
   )
 else()
-  add_compile_options(
+  set(CXX_WARNS
     -Wall -Wextra -Wpedantic -Werror
     -Wshadow -Wnon-virtual-dtor -Wold-style-cast -Wcast-align
     -Wunused -Woverloaded-virtual -Wconversion -Wsign-conversion
-    -Wnull-dereference -Wdouble-promotion -Wformat=2
-    -D_FORTIFY_SOURCE=3
-    -fstack-protector-strong
-    -fstack-clash-protection
-    -fcf-protection=full           # Intel CET
-    -fno-common
-    -fvisibility=hidden
-  )
-  add_link_options(
-    -Wl,-z,relro,-z,now            # RELRO + BIND_NOW
-    -Wl,-z,noexecstack             # NX stack
-    -Wl,--as-needed
-  )
+    -Wnull-dereference -Wdouble-promotion -Wformat=2)
+  foreach(flag IN LISTS CXX_WARNS)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:${flag}>)
+  endforeach()
+  add_compile_options(-D_FORTIFY_SOURCE=3)
+  foreach(flag IN LISTS -fstack-protector-strong -fstack-clash-protection
+                         -fcf-protection=full -fvisibility=hidden)
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:${flag}>)
+  endforeach()
+  add_compile_options(-fno-common)
+  if(NOT MINGW)
+    add_link_options(
+      -Wl,-z,relro,-z,now            # RELRO + BIND_NOW
+      -Wl,-z,noexecstack             # NX stack
+      -Wl,--as-needed
+    )
+  endif()
 endif()
 
 # ── Sanitisers (debug builds only) ─────────────────────────────────────────

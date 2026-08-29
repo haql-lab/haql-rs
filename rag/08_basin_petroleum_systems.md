@@ -1,4 +1,6 @@
 # Basin Analysis & Petroleum Systems
+Basin analysis and petroleum systems studies study how hydrocarbons form and accumulate: source rocks, thermal maturity, migration pathways, seals, and traps, integrated to assess exploration risk and plays.
+
 
 ## Basin Classification
 

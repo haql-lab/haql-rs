@@ -32,8 +32,25 @@ public:
   std::vector<Real> forward_raw(const std::vector<Real>& inputs);
 
   /// Raw backward pass: given dL/doutput, compute and accumulate gradients
-  /// into params_'s grad_ fields. Returns dL/dinput for previous layer.
+  /// into the contiguous raw gradient buffers. Returns dL/dinput for previous layer.
   std::vector<Real> backward_raw(const std::vector<Real>& grad_output);
+
+  /// Copy autograd Values' data into the contiguous raw weight mirrors.
+  /// Call after every optimizer step (Values are the source of truth).
+  void sync_weights();
+
+  /// Push accumulated raw gradients into the autograd Values' grad fields.
+  /// Call before the optimizer step.
+  void flush_grads();
+
+  /// Zero the contiguous raw gradient accumulators (cheap, no Value churn).
+  void zero_grad_raw();
+
+  /// Copy raw weight/bias mirrors from another layer (thread-worker sync).
+  void copy_raw_weights_from(const Dense& other);
+
+  /// Add another layer's raw gradient accumulators into ours (reduction).
+  void accumulate_raw_grads_from(const Dense& other);
 
   Index in_features() const noexcept { return in_features_; }
   Index out_features() const noexcept { return out_features_; }
@@ -59,6 +76,14 @@ private:
   std::vector<Real> raw_inputs_;
   std::vector<Real> raw_preact_;  // pre-activation (before tanh, i.e. W*x + b)
 
+  /// Contiguous raw mirrors of weights_/biases_ and gradient accumulators.
+  /// forward_raw/backward_raw operate on these so the hot path never
+  /// dereferences per-scalar heap Values (shared_ptr cache misses).
+  std::vector<Real> raw_w_;
+  std::vector<Real> raw_b_;
+  std::vector<Real> raw_gw_;
+  std::vector<Real> raw_gb_;
+
   /// Random number generator for init.
   std::mt19937 rng_{42};
 };
@@ -83,6 +108,12 @@ public:
 
   /// Set all parameters to zero gradient.
   void zero_grad();
+
+  /// Copy Values' data into contiguous raw mirrors (after optimizer step).
+  void sync_weights();
+
+  /// Push raw gradient accumulators into the autograd Values (before optimizer step).
+  void flush_grads();
 
 private:
   std::vector<std::unique_ptr<Dense>> layers_;
@@ -112,6 +143,12 @@ public:
 
   /// Zero all parameter gradients.
   void zero_grad();
+
+  /// Copy Values' data into contiguous raw mirrors (after optimizer step).
+  void sync_weights();
+
+  /// Push raw gradient accumulators into the autograd Values (before optimizer step).
+  void flush_grads();
 
 private:
   std::vector<std::unique_ptr<Dense>> shared_layers_;

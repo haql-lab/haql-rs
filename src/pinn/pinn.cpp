@@ -384,7 +384,9 @@ void PINNSolver::train_adaptive(
       model_->forward_raw(ep.x, ep.y, ep.t);
       model_->backward_raw(ep.dL_dp);
     }
+    model_->flush_grads();
     optimizer_->step();
+    model_->sync_weights();
 
     if (verbose > 0 && epoch % verbose == 0) {
       std::cout << std::setprecision(6)

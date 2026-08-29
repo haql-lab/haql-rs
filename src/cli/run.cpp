@@ -20,7 +20,7 @@ int cmd_run(const ParsedArgs& args) {
 
   // ── Setup ───────────────────────────────────────────────────────────
   term.phase_start("Setting up reservoir");
-  PVTTable pvt(spe1_pvt_data());
+  PVTTable pvt(args.pvt == 1 ? punq_pvt_data() : spe1_pvt_data());
   RelPerm relperm = spe1_relperm();
   Real p_i = args.p_init > 0 ? static_cast<Real>(args.p_init) : 4800.0;
   Real phi = args.porosity > 0 ? static_cast<Real>(args.porosity) : 0.242;
@@ -28,20 +28,21 @@ int cmd_run(const ParsedArgs& args) {
 
   TwoPhaseReservoir res(pvt, relperm, phi, k_md, p_i, 1000.0, 0.05);
 
-  // Override well rates if provided via CLI
-  double prod_rate = args.producer_rate > 0 ? args.producer_rate : 20000.0;
-  double inj_rate = args.injector_rate > 0 ? args.injector_rate : 10000.0;
-  res.set_producer_rate(prod_rate, 0.95, 0.95);
-  res.set_injector(inj_rate, 0.05, 0.05);
+  // Override well rates if provided via CLI (defaults are -1.0 = unset)
+  double prod_rate = args.producer_rate >= 0 ? args.producer_rate : 20000.0;
+  double inj_rate = args.injector_rate >= 0 ? args.injector_rate : 10000.0;
+  res.set_producer_rate(prod_rate, args.x_prod, args.y_prod);
+  res.set_injector(inj_rate, args.x_inj, args.y_inj);
 
   TwoPhasePINNSolver solver(
     {3, 64, 64, 64}, {64, 64, 1}, {64, 64, 1}, res, args.lr);
   solver.set_well_pde_collocation(static_cast<Index>(args.well_pde));
   solver.set_t_max(args.t_max);
-  solver.set_adaptive_collocation(0.90, 0.008);
+  solver.set_adaptive_collocation(0.60, 0.030);
   solver.set_sigma_curriculum(0.15, 0.06);
   solver.set_well_weight(args.weight_well, 0.12);
   // IDW hard-output constraints pin well pressures/saturations to FDM targets
+  // Honesty: default ON = circular (told the answer). Use --disable-idw for physics-only (currently diverges).
   if (!args.disable_idw) {
     solver.set_idw_enabled(true);
     double t_inj = args.target_inj_psi > 0 ? args.target_inj_psi : 4801.0;
@@ -49,7 +50,17 @@ int cmd_run(const ParsedArgs& args) {
     double t_sg = args.target_sg > 0 ? args.target_sg : 0.086;
     solver.set_well_targets(t_inj, t_prod, 0.0, t_sg);
     solver.set_mass_conservation(0.1);
+    if (!args.quiet) {
+      std::cout << "[honesty] IDW hard constraints ON: wells pinned to FDM targets ("
+                << t_inj << "/" << t_prod << " psi Sg=" << t_sg
+                << "). Physics-only: add --disable-idw (currently diverges, see README).\n";
+    }
+  } else {
+    if (!args.quiet) {
+      std::cout << "[honesty] Physics-only mode (--disable-idw): IDW OFF, solving PDEs without FDM targets.\n";
+    }
   }
+  if (args.cosine_decay) solver.set_cosine_decay(0.01);
   term.phase_done();
 
   // ── Train ───────────────────────────────────────────────────────────
@@ -76,7 +87,9 @@ int cmd_run(const ParsedArgs& args) {
     args.lambda_oil, args.lambda_gas,
     args.lambda_bc, args.lambda_ic, args.lambda_ic,
     args.lambda_well,
-    0);
+    0,
+    static_cast<Index>(args.rar_interval),
+    static_cast<Real>(args.grad_clip));
 
   double train_time_s = (term.elapsed_ms() - train_start) / 1000.0;
   term.train_summary(args.epochs, train_time_s, static_cast<double>(last.total));
@@ -99,13 +112,13 @@ int cmd_run(const ParsedArgs& args) {
     return {p_nd * p_i, sg};
   };
 
-  r.p_inj_psi  = eval(0.05, 0.05).first;
-  r.sg_inj     = eval(0.05, 0.05).second;
+  r.p_inj_psi  = eval(args.x_inj, args.y_inj).first;
+  r.sg_inj     = eval(args.x_inj, args.y_inj).second;
   auto cp      = eval(0.50, 0.50);
   r.p_center_psi = cp.first;
   r.sg_center    = cp.second;
-  r.p_prod_psi = eval(0.95, 0.95).first;
-  r.sg_prod    = eval(0.95, 0.95).second;
+  r.p_prod_psi = eval(args.x_prod, args.y_prod).first;
+  r.sg_prod    = eval(args.x_prod, args.y_prod).second;
   term.phase_done();
 
   r.wells = {

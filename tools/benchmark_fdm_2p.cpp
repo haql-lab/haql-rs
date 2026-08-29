@@ -1,6 +1,7 @@
 #include "haql/haql.h"
 #include "haql/pinn/twophase.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <iomanip>
@@ -63,6 +64,11 @@ public:
     }
   }
 
+  void set_ts_wells(Index i_inj, Index j_inj, Index i_prod, Index j_prod) {
+    ts_i_inj_ = i_inj; ts_j_inj_ = j_inj;
+    ts_i_prod_ = i_prod; ts_j_prod_ = j_prod;
+  }
+
   void solve() {
     Index nt = static_cast<Index>(t_max_ / dt_);
 
@@ -109,6 +115,14 @@ public:
           Sg_.at(id, 0) = Sg_new;
         }
       }
+
+      // Time-series diagnostics: well-block values after this step.
+      ts_log.push_back({
+        (step + 1) * dt_,
+        p_.at(ts_i_inj_ * ny_ + ts_j_inj_, 0),
+        p_.at(ts_i_prod_ * ny_ + ts_j_prod_, 0),
+        Sg_.at(ts_i_prod_ * ny_ + ts_j_prod_, 0)
+      });
     }
   }
 
@@ -218,46 +232,110 @@ private:
   Real dt_, t_max_, dx_, inv_dx2_;
   const TwoPhaseReservoir& res_;
 
+  Index ts_i_inj_ = 0, ts_j_inj_ = 0, ts_i_prod_ = 0, ts_j_prod_ = 0;
+public:
+  // rows of {t_days, p_inj_nd, p_prod_nd, sg_prod}
+  std::vector<std::array<Real, 4>> ts_log;
+private:
+
   Tensor p_, Sg_, A_o_, A_g_;
   std::vector<Real> well_oil_, well_gas_;
 };
 
-int main(int /*argc*/, char* /*argv*/[]) {
-  std::cout << "╔══════════════════════════════════════════════╗\n"
-            << "║  Haql — Two-Phase FDM Reference Solver       ║\n"
-            << "╚══════════════════════════════════════════════╝\n";
+int main(int argc, char* argv[]) {
+  // CLI: --inj <Mscf/day> --prod <STB/day> --grid <n> --quiet
+  //      --pvt spe1|punq --p-init <psi> --perm <md> --poro <frac>
+  //      --thick <ft> --x-inj <v> --y-inj <v> --x-prod <v> --y-prod <v>
+  //      --dump <csv-path>   write x,y,p_psi,Sg grid (also in quiet mode)
+  Real inj = 10000.0, prod = 20000.0;
+  Index nx = 51, ny = 51;
+  bool quiet = false;
+  const char* dump_path = nullptr;
+  const char* ts_path = nullptr;
+  Real t_max_ov = 0.0;
+  int pvt_sel = 0;
+  Real p_i_ov = 0.0, k_ov = 0.0, phi_ov = 0.0, h_ov = 0.0;
+  Real x_inj = 0.05, y_inj = 0.05, x_prod = 0.95, y_prod = 0.95;
+  for (int i = 1; i < argc; ++i) {
+    std::string a = argv[i];
+    if (a == "--inj" && i + 1 < argc) inj = std::atof(argv[++i]);
+    else if (a == "--prod" && i + 1 < argc) prod = std::atof(argv[++i]);
+    else if (a == "--grid" && i + 1 < argc) nx = ny = static_cast<Index>(std::atoi(argv[++i]));
+    else if (a == "--pvt" && i + 1 < argc) pvt_sel = (std::string(argv[++i]) == "punq") ? 1 : 0;
+    else if (a == "--p-init" && i + 1 < argc) p_i_ov = std::atof(argv[++i]);
+    else if (a == "--perm" && i + 1 < argc) k_ov = std::atof(argv[++i]);
+    else if (a == "--poro" && i + 1 < argc) phi_ov = std::atof(argv[++i]);
+    else if (a == "--thick" && i + 1 < argc) h_ov = std::atof(argv[++i]);
+    else if (a == "--x-inj" && i + 1 < argc) x_inj = std::atof(argv[++i]);
+    else if (a == "--y-inj" && i + 1 < argc) y_inj = std::atof(argv[++i]);
+    else if (a == "--x-prod" && i + 1 < argc) x_prod = std::atof(argv[++i]);
+    else if (a == "--y-prod" && i + 1 < argc) y_prod = std::atof(argv[++i]);
+    else if (a == "--dump" && i + 1 < argc) dump_path = argv[++i];
+    else if (a == "--ts" && i + 1 < argc) ts_path = argv[++i];
+    else if (a == "--t-max" && i + 1 < argc) t_max_ov = std::atof(argv[++i]);
+    else if (a == "--quiet") quiet = true;
+  }
 
-  // ── SPE-1 parameters ────────────────────────────────────────────────
-  PVTTable pvt(spe1_pvt_data());
+  if (!quiet) {
+    std::cout << "╔══════════════════════════════════════════════╗\n"
+              << "║  Haql — Two-Phase FDM Reference Solver       ║\n"
+              << "╚══════════════════════════════════════════════╝\n";
+  }
+
+  // ── Reservoir parameters (PUNQ-S3 overridable) ────────────────────
+  PVTTable pvt(pvt_sel == 1 ? punq_pvt_data() : spe1_pvt_data());
   RelPerm rp = spe1_relperm();
 
-  Real phi = 0.2;
-  Real k_abs = 215.0;    // md (100+20+500 avg, kh-weighted upscaled)
-  Real p_i = 4800.0;     // psia
+  Real phi = phi_ov > 0 ? phi_ov : 0.2;
+  Real k_abs = k_ov > 0 ? k_ov : 215.0;    // md
+  Real p_i = p_i_ov > 0 ? p_i_ov : 4800.0; // psia
+  Real h = h_ov > 0 ? h_ov : 1000.0;       // ft
 
-  TwoPhaseReservoir res(pvt, rp, phi, k_abs, p_i, 1000.0, 0.05);
-  res.set_producer_rate(20000.0, 0.95, 0.95);
-  res.set_injector(10000.0, 0.05, 0.05);
+  TwoPhaseReservoir res(pvt, rp, phi, k_abs, p_i, h, 0.05);
+  res.set_producer_rate(prod, x_prod, y_prod);
+  res.set_injector(inj, x_inj, y_inj);
 
   // Diagnostic output
   res.update_well_state(1.0, 0.0, 1.0);
-  std::cout << "  Producer rate: " << res.producer_well().rate
-            << " STB/day\n  Gas injector: " << res.injector_well().rate
-            << " Mscf/day\n\n";
+  if (!quiet) {
+    std::cout << "  Producer rate: " << res.producer_well().rate
+              << " STB/day\n  Gas injector: " << res.injector_well().rate
+              << " Mscf/day\n\n";
+  }
 
   // ── Solver ──────────────────────────────────────────────────────────
-  Index nx = 51, ny = 51;
   Real dt = 2.0;     // days
   Real t_max = 100.0; // days
+  if (t_max_ov > 0.0) t_max = t_max_ov;
+  if (t_max < dt) dt = t_max / 10.0;
 
-  std::cout << "Grid: " << nx << "×" << ny << "\n"
-            << "dt = " << dt << " days, steps = "
-            << static_cast<Index>(t_max / dt) << "\n";
+  if (!quiet) {
+    std::cout << "Grid: " << nx << "×" << ny << "\n"
+              << "dt = " << dt << " days, steps = "
+              << static_cast<Index>(t_max / dt) << "\n";
+  }
 
   TwoPhaseFDMSolver fdm(nx, ny, dt, t_max, res);
-  std::cout << "Solving... " << std::flush;
-  fdm.solve();
-  std::cout << "done.\n\n";
+  // Well indices for the time-series log (recorded every step).
+  {
+    Real dxr = 1.0 / static_cast<Real>(nx - 1);
+    Index ii = static_cast<Index>(std::round(x_inj / dxr));
+    Index ij = static_cast<Index>(std::round(y_inj / dxr));
+    Index pi_ = static_cast<Index>(std::round(x_prod / dxr));
+    Index pj_ = static_cast<Index>(std::round(y_prod / dxr));
+    ii = std::max(Index(0), std::min(ii, nx - 1));
+    ij = std::max(Index(0), std::min(ij, ny - 1));
+    pi_ = std::max(Index(0), std::min(pi_, nx - 1));
+    pj_ = std::max(Index(0), std::min(pj_, ny - 1));
+    fdm.set_ts_wells(ii, ij, pi_, pj_);
+  }
+  if (!quiet) {
+    std::cout << "Solving... " << std::flush;
+    fdm.solve();
+    std::cout << "done.\n\n";
+  } else {
+    fdm.solve();
+  }
 
   // ── Results ─────────────────────────────────────────────────────────
   Real dx_fdm = fdm.dx();
@@ -265,10 +343,10 @@ int main(int /*argc*/, char* /*argv*/[]) {
   const auto& Sg_fdm = fdm.saturation();
 
   // Well block values
-  Index i_prod = static_cast<Index>(std::round(0.95 / dx_fdm));
-  Index j_prod = static_cast<Index>(std::round(0.95 / dx_fdm));
-  Index i_inj  = static_cast<Index>(std::round(0.05 / dx_fdm));
-  Index j_inj  = static_cast<Index>(std::round(0.05 / dx_fdm));
+  Index i_prod = static_cast<Index>(std::round(x_prod / dx_fdm));
+  Index j_prod = static_cast<Index>(std::round(y_prod / dx_fdm));
+  Index i_inj  = static_cast<Index>(std::round(x_inj / dx_fdm));
+  Index j_inj  = static_cast<Index>(std::round(y_inj / dx_fdm));
   if (i_prod >= nx) i_prod = nx - 1;
   if (j_prod >= ny) j_prod = ny - 1;
   if (i_inj >= nx) i_inj = 0;
@@ -288,6 +366,40 @@ int main(int /*argc*/, char* /*argv*/[]) {
     if (pv > p_max_fdm) p_max_fdm = pv;
     if (sv < Sg_min) Sg_min = sv;
     if (sv > Sg_max) Sg_max = sv;
+  }
+
+  // ── Grid dump (explicit path; also honoured in quiet mode) ──────────
+  if (dump_path) {
+    std::ofstream csv(dump_path);
+    csv << "x,y,p_psi,Sg\n";
+    for (Index i = 0; i < nx; ++i) {
+      Real x = static_cast<Real>(i) * dx_fdm;
+      for (Index j = 0; j < ny; ++j) {
+        Real y = static_cast<Real>(j) * dx_fdm;
+        Real pv = p_fdm.at(i * ny + j, 0) * p_i;
+        Real sv = Sg_fdm.at(i * ny + j, 0);
+        csv << x << "," << y << "," << pv << "," << sv << "\n";
+      }
+    }
+  }
+
+  // ── Time-series dump: t, well pressures (psi), producer Sg ─────────
+  if (ts_path) {
+    std::ofstream ts(ts_path);
+    ts << "# meta: bo_init=" << res.Bo(1.0)
+       << " dt=" << dt << " t_max=" << t_max << "\n";
+    ts << "t_days,p_inj_psi,p_prod_psi,sg_prod\n";
+    for (const auto& r : fdm.ts_log) {
+      ts << r[0] << "," << r[1] * p_i << "," << r[2] * p_i
+         << "," << r[3] << "\n";
+    }
+  }
+
+  if (quiet) {
+    std::cout << "FDM inj=" << p_inj << " prod=" << p_prod
+              << " sg=" << Sg_prod << " pmin=" << p_min_fdm
+              << " pmax=" << p_max_fdm << "\n";
+    return 0;
   }
 
   std::cout << "FDM Results at t=" << t_max << " days:\n"
@@ -313,7 +425,8 @@ int main(int /*argc*/, char* /*argv*/[]) {
               << std::setprecision(6) << sv << "\n";
   }
 
-  // ── Write CSV ───────────────────────────────────────────────────────
+  // ── Legacy fixed-name CSV (verbose mode only, when no --dump) ───────
+  if (!dump_path) {
   std::ofstream csv("fdm_2p_results.csv");
   csv << "x,y,p_psi,Sg\n";
   for (Index i = 0; i < nx; ++i) {
@@ -326,6 +439,7 @@ int main(int /*argc*/, char* /*argv*/[]) {
     }
   }
   std::cout << "\nWrote fdm_2p_results.csv\n";
+  }
 
   return 0;
 }

@@ -7,8 +7,31 @@
 #include "haql/cli/run.h"
 #include "haql/cli/status.h"
 #include "haql/cli/validate.h"
+#include "haql/license/license.h"
+#include "haql/license/pubkey.h"
 #include <cstdlib>
 #include <iostream>
+
+namespace {
+/// Gate the AI commands behind a valid subscription license.
+/// Returns true when the command may run; prints a refusal otherwise.
+bool license_gate(const char* what) {
+  std::vector<unsigned char> pub(kHaqlLicensePubKey,
+                                 kHaqlLicensePubKey + 32);
+  auto r = haql::license::validate_customer_license(pub);
+  if (r.status == haql::license::LicenseStatus::Valid) {
+    std::cerr << "haql license OK — " << r.detail << "\n";
+    return true;
+  }
+  std::cerr << "\n"
+            << "haql " << what << " requires a valid subscription license.\n"
+            << r.detail << "\n\n"
+            << "Contact your haql provider to activate or renew.\n"
+            << "  env HAQL_LICENSE='HAQL1....'   (paste your license code)\n"
+            << "  or save it to ~/.haql/license.key\n\n";
+  return false;
+}
+}  // namespace
 
 int main(int argc, char* argv[]) {
   auto args = haql::parse_args(argc, argv);
@@ -20,12 +43,15 @@ int main(int argc, char* argv[]) {
 
   switch (args.cmd) {
   case haql::Command::RUN:
+    if (!license_gate("run")) return 77;
     return haql::cmd_run(args);
   case haql::Command::VALIDATE:
     return haql::cmd_validate(args);
   case haql::Command::PREDICT:
+    if (!license_gate("predict")) return 77;
     return haql::cmd_predict(args);
   case haql::Command::CHAT:
+    if (!license_gate("chat")) return 77;
     return haql::cmd_chat();
   case haql::Command::STATUS:
     return haql::cmd_status(args);

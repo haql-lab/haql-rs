@@ -1,4 +1,6 @@
 # Petrophysics
+Petrophysics is the study of the physical and chemical properties of rocks and their interactions with fluids (oil, gas, water). It uses porosity, permeability, saturation, capillary pressure, and electrical properties measured from cores and well logs to characterise reservoir rock and estimate hydrocarbons in place.
+
 
 ## Fundamental Properties
 
@@ -44,6 +46,19 @@
 - **Leverett J-function**: J(Sw) = Pc√(φ/k)/(σcosθ) — scales capillary data across rock types
 - Drainage (non-wetting displaces wetting) vs imbibition (wetting displaces non-wetting)
 - Hysteresis: different Pc curves for drainage vs imbibition
+
+## Reservoir Pressure
+- Reservoir (formation) pressure: pressure of fluids in pore space at reservoir depth
+- **Hydrostatic gradient**: 0.433 psi/ft (0.0981 bar/m) for fresh water; 0.465 psi/ft for saline formation water — normal-pressure reservoirs follow it
+- Pore pressure = hydrostatic gradient × depth for a normally pressured reservoir
+- **Overpressure (abnormal high pressure)**: geopressure from rapid burial, aquathermal expansion, clay diagenesis, or hydrocarbon buoyancy — requires mud-weight management while drilling
+- **Underpressure**: pressure below hydrostatic, common after depletion or in drained aquifers
+- **Lithostatic (overburden) gradient**: ~1.0 psi/ft (22.6 kPa/m) — fracture pressure sits between pore and lithostatic pressure
+- Fracture pressure: pressure at which the rock fails in tension — sets the limit for injection and mud weight
+- **Pressure depletion**: production lowers average reservoir pressure; drive mechanisms (water influx, gas cap expansion, rock/fluid expansion) slow the decline
+- **Average reservoir pressure (p̄)**: used in material balance, decline analysis, and well productivity calculations
+- Pressure maintenance: voidage replacement by water or gas injection to arrest depletion and sustain rates
+- **Transient vs static pressure**: shut-in (static) pressure differs from flowing bottomhole pressure by the drawdown ΔP
 
 ## Wettability
 - Tendency of one fluid to adhere to rock surface

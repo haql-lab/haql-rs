@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>haql (حقل) Ecosystem &mdash; Reference</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap');
+  :root {
+    --bg: #0d1117;
+    --surface: #161b22;
+    --surface2: #21262d;
+    --border: #30363d;
+    --text: #e6edf3;
+    --text-dim: #8b949e;
+    --accent: #bc8cff;
+    --accent2: #79c0ff;
+    --green: #3fb950;
+    --orange: #d29922;
+    --red: #f85149;
+    --teal: #56d4dd;
+    --pink: #f778ba;
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: 'Inter', -apple-system, sans-serif;
+    line-height: 1.6;
+  }
+  .container { max-width: 1000px; margin: 0 auto; padding: 0 24px; }
+
+  /* ── Hero ── */
+  .hero {
+    padding: 72px 0 56px;
+    text-align: center;
+    border-bottom: 1px solid var(--border);
+    background: radial-gradient(ellipse at 50% 0%, rgba(188,140,255,0.08) 0%, transparent 60%);
+  }
+  .hero h1 {
+    font-size: 3.2rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+    margin-bottom: 6px;
+  }
+  .hero .subtitle { font-size: 1.05rem; color: var(--text-dim); font-weight: 300; }
+  .hero .arabic { font-size: 1.3rem; color: var(--accent); margin-top: 6px; direction: rtl; }
+
+  /* ── Tier section ── */
+  .tier {
+    margin-top: 56px;
+    padding-bottom: 10px;
+    border-bottom: 2px solid var(--accent);
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+  .tier .badge {
+    background: var(--accent);
+    color: var(--bg);
+    font-size: 0.65rem;
+    font-weight: 700;
+    padding: 2px 10px;
+    border-radius: 4px;
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .tier h2 { font-size: 1.4rem; font-weight: 600; }
+  .tier-desc { color: var(--text-dim); font-size: 0.85rem; margin-top: 6px; margin-bottom: 24px; }
+
+  /* ── Project block ── */
+  .project {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 28px 32px;
+    margin-bottom: 20px;
+    transition: border-color 0.2s;
+  }
+  .project:hover { border-color: var(--accent); }
+
+  .project .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .project .head h3 {
+    font-size: 1.3rem;
+    font-weight: 600;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .project .lang {
+    font-size: 0.6rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    padding: 3px 10px;
+    border-radius: 4px;
+  }
+  .lang-cpp { background: rgba(188,140,255,0.15); color: var(--accent); }
+  .lang-py  { background: rgba(121,192,255,0.15); color: var(--accent2); }
+  .lang-md  { background: rgba(86,212,221,0.15); color: var(--teal); }
+
+  .project .meta {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.8rem;
+    color: var(--text-dim);
+    margin-bottom: 14px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+  }
+  .project .meta span { white-space: nowrap; }
+
+  .project p, .project li {
+    font-size: 0.92rem;
+    color: var(--text);
+    opacity: 0.88;
+    line-height: 1.7;
+  }
+  .project ul {
+    list-style: none;
+    padding: 0;
+    margin: 10px 0 0;
+  }
+  .project ul li {
+    padding: 2px 0 2px 18px;
+    position: relative;
+  }
+  .project ul li::before {
+    content: '>';
+    position: absolute;
+    left: 0;
+    color: var(--accent);
+    font-weight: 700;
+    font-family: 'JetBrains Mono', monospace;
+  }
+  .project .snippet {
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 12px 16px;
+    margin: 10px 0 0;
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.78rem;
+    color: var(--teal);
+    overflow-x: auto;
+    white-space: pre;
+    line-height: 1.5;
+  }
+
+  .project .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 12px;
+  }
+  .project .tag {
+    font-size: 0.62rem;
+    padding: 2px 8px;
+    border-radius: 3px;
+    background: var(--surface2);
+    color: var(--text-dim);
+    border: 1px solid var(--border);
+  }
+
+  /* ── Architecture ── */
+  .arch {
+    margin-top: 48px;
+    padding: 32px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+  }
+  .arch h3 { text-align: center; margin-bottom: 20px; font-size: 1.15rem; font-weight: 600; }
+  .arch pre {
+    font-family: 'JetBrains Mono', monospace;
+    font-size: 0.8rem;
+    line-height: 1.7;
+    color: var(--text);
+    overflow-x: auto;
+    white-space: pre;
+  }
+  .arch .hl { color: var(--accent); }
+  .arch .hl2 { color: var(--accent2); }
+  .arch .hl3 { color: var(--teal); }
+  .arch .hl4 { color: var(--green); }
+  .arch .hl5 { color: var(--orange); }
+  .arch .hl6 { color: var(--pink); }
+
+  /* ── Legend ── */
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 16px;
+    justify-content: center;
+    margin: 20px 0 0;
+    font-size: 0.75rem;
+    color: var(--text-dim);
+  }
+  .legend span { display: flex; align-items: center; gap: 6px; }
+  .legend .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; }
+
+  /* ── Footer ── */
+  footer {
+    text-align: center;
+    padding: 40px 0;
+    color: var(--text-dim);
+    font-size: 0.82rem;
+    border-top: 1px solid var(--border);
+    margin-top: 56px;
+  }
+  footer a { color: var(--accent); text-decoration: none; }
+  hr { border: none; border-top: 1px solid var(--border); margin: 12px 0; }
+</style>
+</head>
+<body>
+
+<div class="hero">
+  <div class="container">
+    <h1>haql &middot; حقل</h1>
+    <p class="subtitle">Physics-Informed Neural Network Reservoir Simulation &amp; Petrotechnical Ecosystem</p>
+    <p class="arabic">حقل &mdash; حقل النفط</p>
+    <div class="legend">
+      <span><span class="dot" style="background:var(--accent)"></span> C++20 core</span>
+      <span><span class="dot" style="background:var(--accent2)"></span> Python library</span>
+      <span><span class="dot" style="background:var(--teal)"></span> Web / TUI app</span>
+      <span><span class="dot" style="background:var(--orange)"></span> Optimization</span>
+    </div>
+  </div>
+</div>
+
+<div class="container">
+
+<!-- ════════════════════════════════════════════════ -->
+<!--  TIER 1                                        -->
+<!-- ════════════════════════════════════════════════ -->
+<div class="tier">
+  <span class="badge">Tier 1</span>
+  <h2>Core Reservoir Simulation &mdash; C++20</h2>
+</div>
+<p class="tier-desc">
+  Zero-dependency C++20 engine. No ML frameworks, no BLAS, no external math libraries &mdash; everything from autograd to ADAM to the cubic EOS solver is hand-written.
+</p>
+
+<!-- haql (core) -->
+<div class="project">
+  <div class="head">
+    <h3>haql <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">the main PINN reservoir simulator</span></h3>
+    <span class="lang lang-cpp">C++20</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql/</span>
+    <span>6.4 MB static binary</span>
+    <span>~17K parameters</span>
+    <span>~7500 LOC</span>
+  </div>
+
+  <p>
+    This is the centrepiece of the ecosystem &mdash; a physics-informed neural network that solves single-phase and two-phase (black-oil) reservoir flow equations without any ML dependencies. It implements the full forward solver pipeline from scratch: automatic differentiation, neural network training, PDE residual computation, well modelling, and EOS phase behaviour.
+  </p>
+
+  <hr>
+  <p><strong>Autograd Engine</strong></p>
+  <p>
+    A tape-based reverse-mode automatic differentiation system (<code>src/engine/tape.h</code>, <code>src/engine/ops.h</code>). Records a computational graph of primitive operations (add, mul, sin, exp, tanh, etc.) on an execution tape, then traverses backward to compute gradients. No reliance on PyTorch, TensorFlow, or any framework.
+  </p>
+
+  <p><strong>MLP Architecture</strong></p>
+  <p>
+    A branched architecture: one shared trunk (3 layers &times; 64 neurons, tanh activation) feeding into two separate heads &mdash; a pressure head (2 &times; 64) and a saturation head (2 &times; 64). Inputs are (x, y, z, t), outputs are (p, S_g, S_o). Implemented in <code>src/engine/mlp.h</code>.
+  </p>
+
+  <p><strong>Optimizer: Adam</strong></p>
+  <p>
+    Full Adam optimizer with bias correction, implemented in <code>src/engine/adam.h</code>. Learning rate 0.001, default betas (0.9, 0.999). Cosine learning rate decay schedule. Gradient clipping (global L2 norm).
+  </p>
+
+  <p><strong>Reservoir Physics</strong></p>
+  <ul>
+    <li><strong>Single-phase</strong> (<code>src/reservoir/reservoir.h</code>): diffusive PDE &part;p/&part;t = &nabla;&middot;(k&nabla;p) + Q&delta;, SPE-1 benchmark, heterogeneous permeability, multi-well interference</li>
+    <li><strong>Two-phase black-oil</strong> (<code>src/reservoir/twophase.h</code>): oil + gas PDEs with PVT tables, Corey relative permeability, Peaceman well model, IMPES-style coupling</li>
+    <li><strong>3D</strong> (<code>src/reservoir/reservoir3d.h</code>): x-y-z stratification, per-layer k/&phi;, 6-face BCs, IDW hard constraints</li>
+    <li><strong>Global mass conservation</strong>: integral constraint with analytical gradients</li>
+  </ul>
+
+  <p><strong>EOS Module</strong></p>
+  <p>
+    Peng-Robinson 78 equation of state (<code>src/eos/eos.cpp</code>). Analytical cubic solver (Cardano), fugacity with binary interaction parameters, Rachford-Rice flash, Michelsen stability test (Wilson + pure-component trials), bubble/dew point saturation pressures, phase envelope. 11-component library (N2 through C6). Verified against a 5-component rich gas mixture: flash converges in 27 iterations, fugacity differences = 0.000 at equilibrium.
+  </p>
+
+  <p><strong>Well Model</strong></p>
+  <p>
+    Peaceman well index: WI = 2&pi;kh / ln(r_e/r_w). Both rate-controlled and BHP-controlled wells. Multi-well patterns supported. Correct Darcy unit scaling (&beta;<sub>c</sub> = 0.001127).
+  </p>
+
+  <p><strong>Adaptive Collocation (RAR)</strong></p>
+  <p>
+    Residual-based adaptive refinement (<code>src/pinn/collocation.h</code>): scores candidate points by PDE residual magnitude, augments the training set with high-residual regions. RAR-D variant (keep uniform base + augment) avoids the non-stationary resampling problem. Configurable interval and cap.
+  </p>
+
+  <p><strong>CLI</strong> (<code>haql-rs</code>)</p>
+  <div class="snippet">Usage: haql-rs &lt;command&gt; [options]
+Commands:
+  run          Train PINN model
+  predict      Run inference with trained model
+  status       Show model &amp; training status
+  validate     Validate against reference solver
+  chat         Interactive AI-assisted session</div>
+
+  <p><strong>Benchmarks</strong> (<code>tools/</code>)</p>
+  <ul>
+    <li><code>benchmark_spe1</code> &mdash; SPE-1 single-phase areal (50&times;50 grid, RMSE vs FDM)</li>
+    <li><code>benchmark_spe1_2p</code> &mdash; SPE-1 two-phase black-oil (2000 points, 200 epochs)</li>
+    <li><code>benchmark_spe1_3d</code> &mdash; SPE-1 3D cross-section (30&times;30&times;3, 4D collocation)</li>
+    <li><code>benchmark_fdm</code> / <code>benchmark_fdm_2p</code> &mdash; FDM reference solvers (51&times;51, IMPES)</li>
+    <li><code>benchmark_hetero</code> &mdash; heterogeneous permeability (sinusoidal k(y))</li>
+    <li><code>benchmark_multiwell</code> &mdash; 5-well interference patterns</li>
+    <li><code>benchmark_adaptive</code> &mdash; uniform vs RAR-D comparison</li>
+    <li><code>benchmark_eos</code> &mdash; EOS validation (Z-factors, flash, phase envelope)</li>
+  </ul>
+
+  <p><strong>Verification</strong></p>
+  <p>
+    Single-phase: RMSE 38 psi (0.8%) vs FDM at 100 epochs. Heterogeneous: RMSE 8 psi (0.3%). Multi-well: 5-well patterns match FDM. Two-phase: injector 4801 psi, producer 3840 psi, Sg 8.6% at t=100 days (matches FDM). EOS: flash converges in 27 iterations, fugacity equilibrium exact.
+  </p>
+
+  <div class="tags">
+    <span class="tag">PINN</span>
+    <span class="tag">autograd</span>
+    <span class="tag">Adam</span>
+    <span class="tag">Peng-Robinson</span>
+    <span class="tag">SPE-1</span>
+    <span class="tag">Peaceman wells</span>
+    <span class="tag">RAR</span>
+    <span class="tag">black-oil</span>
+    <span class="tag">zero-dependency</span>
+  </div>
+</div>
+
+<!-- haql-memory -->
+<div class="project">
+  <div class="head">
+    <h3>haql-memory <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">persistent JSON graph store</span></h3>
+    <span class="lang lang-cpp">C++20</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-memory/</span>
+    <span>header-only</span>
+  </div>
+  <p>
+    A header-only persistent JSON graph store library used as a memory/knowledge backend by <code>haql-assistant</code> and <code>haql-copilot</code>. Provides a <code>JsonWriter</code> class for structured data serialization, entity management with unique IDs, project-based organisation, and JSON persistence. Lightweight enough to embed in any C++20 project.
+  </p>
+  <p>
+    CLI binary <code>haql-memory</code> allows direct interaction: store/retrieve entities, list projects, query by ID. <code>benchmark_memory</code> validates performance.
+  </p>
+  <div class="tags">
+    <span class="tag">header-only</span>
+    <span class="tag">JSON</span>
+    <span class="tag">graph store</span>
+    <span class="tag">persistence</span>
+  </div>
+  <hr>
+  <p><strong>Key files:</strong> <code>include/haql/memory/json_writer.h</code>, <code>src/cli.cpp</code>, <code>tools/benchmark_memory.cpp</code></p>
+</div>
+
+<!-- haql-assistant -->
+<div class="project">
+  <div class="head">
+    <h3>haql-assistant <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">reservoir engineering CLI</span></h3>
+    <span class="lang lang-cpp">C++20</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-assistant/</span>
+  </div>
+  <p>
+    A CLI tool for common reservoir engineering calculations, built on top of <code>haql-memory</code>. Provides:
+  </p>
+  <ul>
+    <li><strong>Unit conversion</strong> (<code>convert.cpp</code>): O&amp;G unit conversions with dimensional analysis</li>
+    <li><strong>PVT calculations</strong> (<code>pvt.cpp</code>): fluid property computations</li>
+    <li><strong>Well survey</strong> (<code>survey.cpp</code>): well path calculations</li>
+  </ul>
+  <p>
+    The CLI binary is named <code>haql</code> and uses <code>haql-memory</code> for storing project data.
+  </p>
+  <div class="tags">
+    <span class="tag">CLI</span>
+    <span class="tag">PVT</span>
+    <span class="tag">unit conversion</span>
+    <span class="tag">well survey</span>
+  </div>
+</div>
+
+<!-- haql-insight-cpp -->
+<div class="project">
+  <div class="head">
+    <h3>haql-insight-cpp <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">pipeline data intelligence CLI</span></h3>
+    <span class="lang lang-cpp">C++17</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-insight-cpp/</span>
+    <span>vendors CLI11, nlohmann/json, fmt</span>
+  </div>
+  <p>
+    A data intelligence CLI for pipeline security and analysis. Features a comprehensive set of security and data processing modules:
+  </p>
+  <ul>
+    <li><strong>Data classification</strong>: PII (credit cards, SSN, emails, phone numbers) and secrets (API keys, AWS tokens, SSH keys, JWT) detection</li>
+    <li><strong>Encrypted vault</strong>: AES-based secure storage with key management</li>
+    <li><strong>Audit logging</strong>: timestamped, tamper-evident audit trail</li>
+    <li><strong>Input sanitizer</strong>: strip/escape dangerous content</li>
+    <li><strong>File sandbox</strong>: restricted execution environment</li>
+    <li><strong>Egress monitor</strong>: detect and log outbound data flows</li>
+    <li><strong>Data redactor</strong>: mask sensitive fields in structured data</li>
+    <li><strong>DataFrame engine</strong>: in-memory tabular data processing</li>
+  </ul>
+  <p>
+    Vendors CLI11 for argument parsing, nlohmann/json for JSON handling, and fmt for string formatting. Statically linked.
+  </p>
+  <div class="tags">
+    <span class="tag">security</span>
+    <span class="tag">PII</span>
+    <span class="tag">vault</span>
+    <span class="tag">AES</span>
+    <span class="tag">classification</span>
+    <span class="tag">CLI11</span>
+  </div>
+</div>
+
+<!-- ════════════════════════════════════════════════ -->
+<!--  TIER 2                                        -->
+<!-- ════════════════════════════════════════════════ -->
+<div class="tier">
+  <span class="badge">Tier 2</span>
+  <h2>Python Petrotechnical Libraries</h2>
+</div>
+<p class="tier-desc">
+  All are zero-dependency Python libraries &mdash; no NumPy, no SciPy, no pandas. Pure Python implementations of standard O&amp;G engineering correlations. All follow the same API style for consistency.
+</p>
+
+<!-- haql-pyres -->
+<div class="project">
+  <div class="head">
+    <h3>haql-pyres <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">single-cell reservoir modelling</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/pyres/</span>
+    <span>has its own git repo</span>
+  </div>
+  <p>
+    A single-cell (tank) reservoir modelling library for material balance analysis, pressure dynamics, and CO₂/H₂ storage simulation.
+  </p>
+  <p><strong>Material balance:</strong> Havlena-Odeh straight-line, Campbell, and Roach plot methods. Supports oil reservoirs (above and below bubble point), gas reservoirs, and gas condensates.</p>
+  <p><strong>Aquifer models:</strong> Pot aquifer, Schilthuis steady-state, Fetkovich pseudo-steady, van Everdingen-Hurst unsteady (dimensionless time/pressure).</p>
+  <p><strong>Fluid properties:</strong> Black oil (Bo, Rs, Bg), dry gas, brine density/viscosity, CO₂ density (Span-Wagner), H₂ density (Leachman).</p>
+  <p><strong>CO₂/H₂ storage:</strong> Storage capacity estimation for saline aquifers and depleted reservoirs. CO₂ solubility in brine (Spycher-Pruess), H₂ solubility, capillary trapping, dissolution trapping.</p>
+  <p>Uses Plotly for interactive visualisation. 25 verification assertions pass. Pushed to GitHub.</p>
+  <div class="tags">
+    <span class="tag">material balance</span>
+    <span class="tag">CO₂ storage</span>
+    <span class="tag">H₂ storage</span>
+    <span class="tag">aquifer</span>
+    <span class="tag">Plotly</span>
+  </div>
+</div>
+
+<!-- haql-pvt -->
+<div class="project">
+  <div class="head">
+    <h3>haql-pvt <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">PVT correlations library</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-pvt/</span>
+  </div>
+  <p>
+    Standard black-oil PVT correlations used in reservoir engineering. All correlations implemented from published SPE papers:
+  </p>
+  <ul>
+    <li><strong>Standing (1947)</strong>: bubble point pressure, solution GOR, oil formation volume factor</li>
+    <li><strong>Vasquez-Beggs (1980)</strong>: solution GOR, oil FVF, oil compressibility</li>
+    <li><strong>Beggs-Robinson (1975)</strong>: oil viscosity</li>
+    <li><strong>Papay (1968)</strong>: gas compressibility (Z-factor proxy)</li>
+    <li><strong>Lee-Gonzalez-Eakin (1966)</strong>: gas viscosity</li>
+  </ul>
+  <p>Zero dependencies. Each correlation is a standalone function with published coefficients.</p>
+  <div class="tags">
+    <span class="tag">PVT</span>
+    <span class="tag">black-oil</span>
+    <span class="tag">Standing</span>
+    <span class="tag">Vasquez-Beggs</span>
+    <span class="tag">viscosity</span>
+  </div>
+</div>
+
+<!-- haql-units -->
+<div class="project">
+  <div class="head">
+    <h3>haql-units <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">O&amp;G unit conversion</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-units/</span>
+  </div>
+  <p>
+    A zero-dependency unit conversion library covering all common O&amp;G units. Supports:
+  </p>
+  <ul>
+    <li><strong>Volume</strong>: bbl, m³, scf, sm³, MMscf, MMsm³, litre, gallon</li>
+    <li><strong>Pressure</strong>: psi, kPa, MPa, bar, atm, psia, psig</li>
+    <li><strong>Permeability</strong>: md, D, m²</li>
+    <li><strong>Viscosity</strong>: cp, Pa&middot;s</li>
+    <li><strong>Length</strong>: ft, m, mile, km, inch</li>
+    <li><strong>Temperature</strong>: °F, °C, K, °R</li>
+    <li><strong>Area</strong>: acre, ft², m², km²</li>
+  </ul>
+  <p>
+    Generic <code>convert(value, from_unit, to_unit)</code> function plus module-level convenience functions. Uses conversion-factor approach with dimensionless check.
+  </p>
+  <div class="tags">
+    <span class="tag">unit conversion</span>
+    <span class="tag">zero-dependency</span>
+  </div>
+</div>
+
+<!-- haql-coords -->
+<div class="project">
+  <div class="head">
+    <h3>haql-coords <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">well survey &amp; coordinates</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-coords/</span>
+  </div>
+  <p>
+    Well survey calculation library implementing standard directional drilling algorithms:
+  </p>
+  <ul>
+    <li><strong>Minimum curvature</strong> (SPE 8423): the industry-standard well path calculation from survey stations (MD, inclination, azimuth)</li>
+    <li><strong>Dog-leg severity</strong>: calculation from station pairs</li>
+    <li><strong>UTM/LatLon</strong>: UTM zone calculation, LatLon &harr; UTM conversion (WGS84 ellipsoid)</li>
+  </ul>
+  <p>All zero-dependency pure Python.</p>
+  <div class="tags">
+    <span class="tag">well survey</span>
+    <span class="tag">minimum curvature</span>
+    <span class="tag">UTM</span>
+    <span class="tag">coordinate conversion</span>
+  </div>
+</div>
+
+<!-- haql-forecast -->
+<div class="project">
+  <div class="head">
+    <h3>haql-forecast <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">decline curve analysis</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-forecast/</span>
+  </div>
+  <p>
+    Decline curve analysis (DCA) for production forecasting:
+  </p>
+  <ul>
+    <li><strong>Arps models</strong>: exponential (b=0), hyperbolic (0&lt;b&lt;1), harmonic (b=1). Rate-vs-time and rate-vs-cumulative formulations.</li>
+    <li><strong>Duong model</strong>: for unconventional (shale) reservoirs with prolonged transient flow</li>
+    <li><strong>EUR estimation</strong>: economic limit extrapolation for all models</li>
+    <li><strong>CLI</strong>: command-line DCA fitting and forecasting</li>
+  </ul>
+  <p>Includes nonlinear regression fitting (Levenberg-Marquardt) for parameter estimation from historical data.</p>
+  <div class="tags">
+    <span class="tag">DCA</span>
+    <span class="tag">Arps</span>
+    <span class="tag">Duong</span>
+    <span class="tag">EUR</span>
+    <span class="tag">production forecast</span>
+  </div>
+</div>
+
+<!-- haql-wireline -->
+<div class="project">
+  <div class="head">
+    <h3>haql-wireline <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">petrophysical evaluation</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-wireline/</span>
+  </div>
+  <p>
+    Comprehensive petrophysical evaluation from well log data. Implements the full interpretation workflow:
+  </p>
+  <ul>
+    <li><strong>Vsh (shale volume)</strong>: Larionov (young/old), Clavier, Steiber methods from gamma ray</li>
+    <li><strong>Porosity</strong>: density log (Wyllie), sonic log (Raymer-Hunt-Gardner), neutron log, neutron-density crossplot</li>
+    <li><strong>Water saturation</strong>: Archie (clean sands), Simandoux (shaly sands), Indonesia (shaly), Waxman-Smits (conductive clays), Dual-water</li>
+    <li><strong>Permeability</strong>: Timur, Morris-Biggs, Coates (Timur-Coates)</li>
+    <li><strong>Net pay cutoffs</strong>: Vsh, porosity, Sw thresholds with pay flagging and summation</li>
+  </ul>
+  <p>Zero dependencies. All correlations use published coefficients from the petrophysical literature.</p>
+  <div class="tags">
+    <span class="tag">petrophysics</span>
+    <span class="tag">well logs</span>
+    <span class="tag">Archie</span>
+    <span class="tag">Waxman-Smits</span>
+    <span class="tag">Simandoux</span>
+    <span class="tag">porosity</span>
+    <span class="tag">saturation</span>
+  </div>
+</div>
+
+<!-- haql-material-balance -->
+<div class="project">
+  <div class="head">
+    <h3>haql-material-balance <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">material balance engine</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-material-balance/</span>
+  </div>
+  <p>
+    Material balance equation engine for reservoir engineering analysis:
+  </p>
+  <ul>
+    <li><strong>Havlena-Odeh method</strong>: straight-line plotting techniques for oil reservoirs (above and below bubble point)</li>
+    <li><strong>Campbell method</strong>: alternative plotting technique</li>
+    <li><strong>Roach plot method</strong>: for gas reservoirs</li>
+    <li><strong>Drive indices</strong>: calculation of depletion, segregation, and expansion drive indices through time</li>
+    <li><strong>Aquifer models</strong>: Pot, Fetkovich, van Everdingen-Hurst (unsteady state)</li>
+    <li><strong>Prediction mode</strong>: forward prediction of reservoir performance with selected aquifer support</li>
+  </ul>
+  <p>Pure Python, zero dependencies.</p>
+  <div class="tags">
+    <span class="tag">MBE</span>
+    <span class="tag">Havlena-Odeh</span>
+    <span class="tag">aquifer</span>
+    <span class="tag">Campbell</span>
+    <span class="tag">drive indices</span>
+  </div>
+</div>
+
+<!-- haql-pipesim -->
+<div class="project">
+  <div class="head">
+    <h3>haql-pipesim <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">multiphase flow in pipes</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-pipesim/</span>
+  </div>
+  <p>
+    Multiphase flow and well performance (nodal analysis) library:
+  </p>
+  <ul>
+    <li><strong>Beggs-Brill (1973)</strong>: multiphase pressure traverse correlation for inclined pipes. Flow pattern identification (segregated, intermittent, distributed), liquid holdup, friction factor</li>
+    <li><strong>Vogel IPR</strong>: inflow performance relationship for solution-gas-drive reservoirs</li>
+    <li><strong>Straight-line IPR</strong>: for single-phase flow above bubble point</li>
+    <li><strong>Forchheimer IPR</strong>: non-Darcy flow correction</li>
+    <li><strong>VLP curves</strong>: vertical lift performance curves (tubing pressure traverse)</li>
+    <li><strong>Nodal analysis</strong>: IPR vs VLP matching for flow rate determination</li>
+  </ul>
+  <p>Zero dependencies. Pure Python implementation based on published SPE correlations.</p>
+  <div class="tags">
+    <span class="tag">multiphase flow</span>
+    <span class="tag">Beggs-Brill</span>
+    <span class="tag">IPR</span>
+    <span class="tag">VLP</span>
+    <span class="tag">nodal analysis</span>
+  </div>
+</div>
+
+<!-- haql-lasio -->
+<div class="project">
+  <div class="head">
+    <h3>haql-lasio <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">LAS 2.0 well log parser</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-lasio/</span>
+  </div>
+  <p>
+    A zero-dependency LAS (Log ASCII Standard) 2.0 file parser. Reads the standard LAS 2.0 file sections:
+  </p>
+  <ul>
+    <li><strong>~V</strong>: version information and wrap mode</li>
+    <li><strong>~W</strong>: well identification block (well name, field, location, company, county, state, country, date, UTM coordinates, elevation)</li>
+    <li><strong>~C</strong>: curve information block (mnemonic, units, API code, description)</li>
+    <li><strong>~P</strong>: parameter block (constants, tool parameters)</li>
+    <li><strong>~O</strong>: other information block (comments, notes)</li>
+    <li><strong>~A</strong>: ASCII log data (space/comma delimited)</li>
+  </ul>
+  <p>Handles null value substitution, EBCDIC header detection, and multiple data delimiters.</p>
+  <div class="tags">
+    <span class="tag">LAS</span>
+    <span class="tag">well logs</span>
+    <span class="tag">file parser</span>
+    <span class="tag">zero-dependency</span>
+  </div>
+</div>
+
+<!-- haql-segy -->
+<div class="project">
+  <div class="head">
+    <h3>haql-segy <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">SEG-Y seismic reader</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-segy/</span>
+  </div>
+  <p>
+    A zero-dependency SEG-Y seismic data file reader. Supports all common SEG-Y data formats:
+  </p>
+  <ul>
+    <li><strong>IBM float</strong>: 32-bit IBM System/360 floating-point (most common in legacy data)</li>
+    <li><strong>IEEE float</strong>: 32-bit IEEE 754 single-precision</li>
+    <li><strong>4-byte integer</strong>: signed 32-bit two's complement</li>
+    <li><strong>2-byte integer</strong>: signed 16-bit two's complement</li>
+  </ul>
+  <p>
+    Parses the 3200-byte text header (EBCDIC or ASCII), 400-byte binary header (sample interval, samples per trace, format code, trace count), and trace headers. Includes a sample data generator for testing.
+  </p>
+  <div class="tags">
+    <span class="tag">SEG-Y</span>
+    <span class="tag">seismic</span>
+    <span class="tag">IBM float</span>
+    <span class="tag">zero-dependency</span>
+  </div>
+</div>
+
+<!-- ════════════════════════════════════════════════ -->
+<!--  TIER 3                                        -->
+<!-- ════════════════════════════════════════════════ -->
+<div class="tier">
+  <span class="badge">Tier 3</span>
+  <h2>Web Dashboards &amp; TUI</h2>
+</div>
+<p class="tier-desc">
+  Frontend applications that interact with the haql ecosystem, providing graphical and terminal-based interfaces for simulation, surveillance, and data intelligence.
+</p>
+
+<!-- haql-copilot -->
+<div class="project">
+  <div class="head">
+    <h3>haql-copilot <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">well surveillance dashboard</span></h3>
+    <span class="lang lang-py">Python / FastAPI</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-copilot/</span>
+    <span>FastAPI + Jinja2</span>
+  </div>
+  <p>
+    A web-based well surveillance and what-if simulation dashboard. Architecture:
+  </p>
+  <ul>
+    <li><strong>Backend</strong>: FastAPI server with REST endpoints (<code>POST /train</code>, <code>POST /whatif</code>)</li>
+    <li><strong>PINN integration</strong>: calls <code>haql-rs</code> binary via subprocess for training and inference</li>
+    <li><strong>Scenario runner</strong>: modifies well rates and re-runs PINN for what-if analysis</li>
+    <li><strong>Memory client</strong>: stores scenario results and training history via <code>haql-memory</code></li>
+    <li><strong>Frontend</strong>: Jinja2 HTML templates with real-time metrics display</li>
+    <li><strong>History comparison</strong>: side-by-side comparison of different well rate scenarios</li>
+  </ul>
+  <div class="tags">
+    <span class="tag">FastAPI</span>
+    <span class="tag">well surveillance</span>
+    <span class="tag">what-if</span>
+    <span class="tag">subprocess</span>
+    <span class="tag">dashboard</span>
+  </div>
+</div>
+
+<!-- haql-web -->
+<div class="project">
+  <div class="head">
+    <h3>haql-web <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">no-code simulation UI</span></h3>
+    <span class="lang lang-py">Python / Streamlit</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-web/</span>
+    <span>Streamlit app</span>
+  </div>
+  <p>
+    A no-code web UI for running haql reservoir simulations. Built with Streamlit (port 8501):
+  </p>
+  <ul>
+    <li><strong>Sidebar controls</strong>: porosity, permeability, well targets, grid resolution, training epochs</li>
+    <li><strong>Simulation engine</strong>: calls <code>haql-rs</code> binary with user-specified parameters</li>
+    <li><strong>Visualization</strong>: pressure and saturation heatmaps via Plotly</li>
+    <li><strong>Results display</strong>: well pressure comparisons, convergence metrics, spatial profiles</li>
+  </ul>
+  <p>
+    Designed for quick prototyping and educational use &mdash; adjust parameters via sliders, run simulation, see results immediately.
+  </p>
+  <div class="tags">
+    <span class="tag">Streamlit</span>
+    <span class="tag">no-code</span>
+    <span class="tag">heatmap</span>
+    <span class="tag">plotly</span>
+    <span class="tag">UI</span>
+  </div>
+</div>
+
+<!-- Haql-insight -->
+<div class="project">
+  <div class="head">
+    <h3>Haql-insight <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">terminal UI data intelligence</span></h3>
+    <span class="lang lang-py">Python / Textual</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/Haql-insight/</span>
+    <span>Textual TUI framework</span>
+  </div>
+  <p>
+    A full-featured Terminal User Interface (TUI) for pipeline data intelligence. Built with the Textual framework:
+  </p>
+  <ul>
+    <li><strong>Data analysis</strong>: DuckDB-backed query engine for structured data exploration</li>
+    <li><strong>Anomaly detection</strong>: statistical outlier detection in time-series and tabular data</li>
+    <li><strong>Pattern recognition</strong>: trend analysis and pattern matching</li>
+    <li><strong>Forecasting</strong>: time-series forecasting using scikit-learn</li>
+    <li><strong>Secure vault</strong>: encrypted credential and secret storage</li>
+    <li><strong>Multi-provider AI chat</strong>: routing to Anthropic, OpenAI, Groq, OpenRouter for analysis assistance</li>
+    <li><strong>Security modules</strong>: sanitizer, classifier, egress monitor, audit log, file sandbox, data redactor &mdash; all exposed through the TUI</li>
+  </ul>
+  <p>
+    Console entry points: <code>haql</code> and <code>haql-insight</code>. Configuration stored at <code>~/.config/haql-insight/</code> with encrypted vault.
+  </p>
+  <div class="tags">
+    <span class="tag">Textual</span>
+    <span class="tag">TUI</span>
+    <span class="tag">DuckDB</span>
+    <span class="tag">anomaly detection</span>
+    <span class="tag">forecasting</span>
+    <span class="tag">AI chat</span>
+    <span class="tag">security</span>
+  </div>
+</div>
+
+<!-- ════════════════════════════════════════════════ -->
+<!--  TIER 4                                        -->
+<!-- ════════════════════════════════════════════════ -->
+<div class="tier">
+  <span class="badge">Tier 4</span>
+  <h2>Optimization</h2>
+</div>
+
+<!-- haql-history-match -->
+<div class="project">
+  <div class="head">
+    <h3>haql-history-match <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">history matching assistant</span></h3>
+    <span class="lang lang-py">Python</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql-history-match/</span>
+  </div>
+  <p>
+    Automated history matching tool that fits reservoir parameters to observed data by driving the PINN simulator:
+  </p>
+  <ul>
+    <li><strong>PSO (Particle Swarm Optimization)</strong>: swarm of parameter sets explores the search space, guided by PINN loss against observed targets</li>
+    <li><strong>Grid search</strong>: exhaustive enumeration over a parameter grid for smaller problems</li>
+    <li><strong>Parameters</strong>: porosity, permeability, initial pressure (or any subset)</li>
+    <li><strong>Objective</strong>: minimize total PINN loss (PDE + BC + well mismatch)</li>
+    <li><strong>YAML config</strong>: parameter ranges, PSO settings, simulation config</li>
+    <li><strong>Integration</strong>: calls <code>haql-rs</code> binary under the hood for each parameter evaluation</li>
+  </ul>
+  <p>
+    Designed to match observed well pressures, production rates, or saturation data by varying uncertain reservoir properties.
+  </p>
+  <div class="tags">
+    <span class="tag">PSO</span>
+    <span class="tag">history matching</span>
+    <span class="tag">optimization</span>
+    <span class="tag">YAML</span>
+    <span class="tag">parameter estimation</span>
+  </div>
+</div>
+
+<!-- ════════════════════════════════════════════════ -->
+<!--  TIER 5                                        -->
+<!-- ════════════════════════════════════════════════ -->
+<div class="tier">
+  <span class="badge">Tier 5</span>
+  <h2>Knowledge Base</h2>
+</div>
+
+<div class="project">
+  <div class="head">
+    <h3>haql-rag <span style="font-size:0.7rem;color:var(--text-dim);font-weight:400;">RAG knowledge base</span></h3>
+    <span class="lang lang-md">Markdown</span>
+  </div>
+  <div class="meta">
+    <span>~/Desktop/haql/rag/</span>
+    <span>8 documents, ~1020 lines</span>
+  </div>
+  <p>
+    A curated knowledge base for retrieval-augmented generation (RAG) used by the haql AI assistant. ~60 keywords map to 8 reference documents covering the full reservoir engineering workflow:
+  </p>
+  <ul>
+    <li><strong>01_petrophysics</strong>: rock properties, porosity types, permeability, saturation, capillary pressure, wettability</li>
+    <li><strong>02_reservoir_geology</strong>: depositional environments, facies, structural traps, stratigraphy, heterogeneity</li>
+    <li><strong>03_seismic_interpretation</strong>: acquisition, processing, interpretation, attributes, AVO, 4D seismic</li>
+    <li><strong>04_well_logging</strong>: log types (resistivity, porosity, nuclear, sonic), interpretation, tool physics</li>
+    <li><strong>05_geomechanics</strong>: stress, strain, rock mechanics, failure criteria, fracturing, sand production</li>
+    <li><strong>06_pvt_fluid_properties</strong>: phase behaviour, EOS, sampling, laboratory analysis, correlations</li>
+    <li><strong>07_enhanced_oil_recovery</strong>: waterflooding, gas injection, chemical EOR, thermal, microbial, CO₂</li>
+    <li><strong>08_basin_petroleum_systems</strong>: basin analysis, petroleum system elements, migration, charge modelling, risk</li>
+  </ul>
+  <p>
+    Used by the <code>haql-rs chat</code> command for context-aware AI assistance in reservoir engineering tasks.
+  </p>
+  <div class="tags">
+    <span class="tag">RAG</span>
+    <span class="tag">knowledge base</span>
+    <span class="tag">retrieval-augmented generation</span>
+    <span class="tag">LLM</span>
+    <span class="tag">reservoir engineering</span>
+  </div>
+</div>
+
+<!-- ════════════════════════════════════════════════ -->
+<!--  ARCHITECTURE                                  -->
+<!-- ════════════════════════════════════════════════ -->
+<div class="arch">
+  <h3>Architecture Overview</h3>
+  <pre>
+<span class="hl">haql</span> (core C++ PINN engine)
+  ├── <span class="hl">haql-rs</span>          CLI binary (run/predict/status/validate/chat)
+  ├── <span class="hl2">haql-memory</span>      Header-only C++ JSON graph store
+  ├── <span class="hl2">haql-assistant</span>   C++ reservoir engineering CLI
+  ├── <span class="hl2">haql-insight-cpp</span> C++ data intelligence CLI
+  ├── <span class="hl3">haql-demo</span>        Streamlit interactive dashboard
+  ├── <span class="hl6">haql-rag</span>         RAG knowledge base (8 domain docs)
+  └── <span class="hl6">haql-examples</span>    SPE-1 configuration files
+
+  <span class="hl4">Python petrotechnical libraries</span>  (zero dependency):
+  ├── <span class="hl3">haql-pyres</span>       Tank models &amp; CO₂/H₂ storage
+  ├── <span class="hl3">haql-pvt</span>         PVT correlations (Standing, Vasquez-Beggs, ...)
+  ├── <span class="hl3">haql-units</span>       O&amp;G unit conversion
+  ├── <span class="hl3">haql-coords</span>      Well surveys &amp; UTM/LatLon
+  ├── <span class="hl3">haql-forecast</span>    Decline curve analysis (Arps + Duong)
+  ├── <span class="hl3">haql-wireline</span>    Petrophysical evaluation (Vsh, phi, Sw, k)
+  ├── <span class="hl3">haql-material-balance</span>  MBE engine + aquifer models
+  ├── <span class="hl3">haql-pipesim</span>     Multiphase flow (Beggs-Brill, IPR, VLP)
+  ├── <span class="hl3">haql-lasio</span>       LAS 2.0 well log parser
+  └── <span class="hl3">haql-segy</span>        SEG-Y seismic data reader
+
+  <span class="hl5">Web / TUI / Optimization</span>:
+  ├── <span class="hl3">haql-copilot</span>     FastAPI well surveillance dashboard
+  ├── <span class="hl3">haql-web</span>         Streamlit no-code simulation UI
+  ├── <span class="hl3">Haql-insight</span>     Textual TUI data intelligence
+  └── <span class="hl3">haql-history-match</span>  PSO/grid search history matching</pre>
+</div>
+
+</div>
+
+<footer>
+  <div class="container">
+    ~20 projects &middot; 3 languages (C++20/17, Python) &middot; 2 web frameworks (FastAPI, Streamlit) &middot; 1 TUI framework (Textual)<br>
+    Built for the oil &amp; gas reservoir engineering domain &mdash; all open source under <a href="https://github.com/No1MLEngineer">@No1MLEngineer</a>
+  </div>
+</footer>
+
+</body>
+</html>

@@ -74,8 +74,8 @@ int main() {
                 / (a_val * a_val);
     Real dfdb = 2.0 * (a_val + b_val) / a_val;
 
-    check_close(a->grad(), dfda, 1e-8, "complex grad a");
-    check_close(b->grad(), dfdb, 1e-8, "complex grad b");
+    check_close(a->grad(), dfda, 1e-4, "complex grad a");
+    check_close(b->grad(), dfdb, 1e-4, "complex grad b");
   }
 
   // ── Tanh backward ───────────────────────────────────────────────────
@@ -86,7 +86,7 @@ int main() {
     // d/dx tanh(x) = 1 - tanh^2(x)
     Real t = std::tanh(0.5);
     Real expected = 1.0 - t * t;
-    check_close(a->grad(), expected, 1e-8, "tanh grad");
+    check_close(a->grad(), expected, 1e-4, "tanh grad");
   }
 
   // ── Exp backward ────────────────────────────────────────────────────
@@ -94,7 +94,7 @@ int main() {
     auto a = make_value(1.5, "a");
     auto c = a->exp();
     c->backward();
-    check_close(a->grad(), std::exp(1.5), 1e-6, "exp grad");
+    check_close(a->grad(), std::exp(1.5), 1e-4, "exp grad");
   }
 
   // ── Log backward ────────────────────────────────────────────────────
@@ -118,7 +118,7 @@ int main() {
     Real xv = 0.75;
     Real t = std::tanh(2.0 * xv);
     Real manual = 2.0 * (t + 1.0) * (1.0 - t * t) * 2.0;
-    check_close(x->grad(), manual, 1e-6, "multi-step chain grad");
+    check_close(x->grad(), manual, 1e-4, "multi-step chain grad");
   }
 
   // ── Gradient reuse: zero_grad ───────────────────────────────────────

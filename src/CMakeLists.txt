@@ -15,6 +15,8 @@ set(HAQL_SOURCES
   pinn/reservoir3d.cpp
   pinn/pinn3d.cpp
   eos/eos.cpp
+  rag/rag.cpp
+  license/license.cpp
   io/csv.cpp
   io/config.cpp
   cli/cli.cpp
@@ -32,6 +34,7 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/core/math.h
   ${CMAKE_SOURCE_DIR}/include/haql/autograd/autograd.h
   ${CMAKE_SOURCE_DIR}/include/haql/eos/eos.h
+  ${CMAKE_SOURCE_DIR}/include/haql/rag/rag.h
   ${CMAKE_SOURCE_DIR}/include/haql/nn/layer.h
   ${CMAKE_SOURCE_DIR}/include/haql/nn/activation.h
   ${CMAKE_SOURCE_DIR}/include/haql/nn/loss.h
@@ -53,8 +56,32 @@ set(HAQL_HEADERS
 )
 
 # ── Core library ──────────────────────────────────────────────────────────
-add_library(haql_core STATIC ${HAQL_SOURCES} ${HAQL_HEADERS})
-target_include_directories(haql_core PUBLIC ${CMAKE_SOURCE_DIR}/include)
+set(ED25519_SOURCES
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/add_scalar.c
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/fe.c
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/ge.c
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/keypair.c
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/sc.c
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/sha512.c
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/sign.c
+  ${CMAKE_SOURCE_DIR}/third_party/ed25519/verify.c
+)
+add_library(haql_core STATIC ${HAQL_SOURCES} ${HAQL_HEADERS} ${ED25519_SOURCES})
+if(CMAKE_C_COMPILER_ID MATCHES "Clang")
+  set(ED25519_RELAX "-Wno-sign-conversion;-Wno-conversion;-Wno-unused-function;-Wno-newline-eof")
+else()
+  set(ED25519_RELAX "-Wno-sign-conversion;-Wno-conversion;-Wno-unused-function")
+endif()
+set_source_files_properties(${ED25519_SOURCES} PROPERTIES COMPILE_OPTIONS
+  "${ED25519_RELAX}")
+target_include_directories(haql_core PUBLIC ${CMAKE_SOURCE_DIR}/include PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
+
+# ── Optional OpenMP: parallel collocation evaluation + backward pass ──────
+find_package(OpenMP COMPONENTS CXX QUIET)
+if(OpenMP_CXX_FOUND)
+  target_link_libraries(haql_core PUBLIC OpenMP::OpenMP_CXX)
+  target_compile_definitions(haql_core PUBLIC HAQL_OMP)
+endif()
 target_compile_features(haql_core PUBLIC cxx_std_20)
 target_link_libraries(haql_core PUBLIC m)
 
@@ -62,6 +89,10 @@ if(MSVC)
   target_compile_options(haql_core PRIVATE /W4 /WX)
 else()
   target_compile_options(haql_core PRIVATE -Wall -Wextra -Wpedantic -Werror)
+  if(MINGW)
+    # GCC 9 (mingw) enables extra diagnostics clang 16 does not
+    target_compile_options(haql_core PRIVATE -Wno-type-limits -Wno-shadow)
+  endif()
 endif()
 
 # ── Main CLI ──────────────────────────────────────────────────────────────
@@ -109,3 +140,12 @@ target_link_libraries(benchmark_spe1_3d PRIVATE haql_core)
 # ── EOS phase envelope benchmark ──────────────────────────────────
 add_executable(benchmark_eos ../tools/benchmark_eos.cpp)
 target_link_libraries(benchmark_eos PRIVATE haql_core)
+
+# ── RAG retrieval engine (BM25, zero-dep) ─────────────────────────
+add_executable(haql_rag ../tools/rag_cli.cpp)
+target_link_libraries(haql_rag PRIVATE haql_core)
+
+# ── License tool (seller-side license server) ────────────────────────────
+add_executable(haql_license ../tools/license_cli.cpp)
+target_link_libraries(haql_license PRIVATE haql_core)
+install(TARGETS haql_license DESTINATION bin)

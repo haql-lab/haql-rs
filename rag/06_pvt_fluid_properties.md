@@ -1,4 +1,6 @@
 # PVT & Fluid Properties
+PVT (Pressure-Volume-Temperature) analysis characterises reservoir fluids — oil, gas, condensate — through laboratory experiments and equations of state, yielding Bo, Bg, Rs, viscosities, and phase behaviour used in reservoir simulation and material balance.
+
 
 ## Phase Behavior
 

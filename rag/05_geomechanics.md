@@ -1,4 +1,6 @@
 # Geomechanics
+Geomechanics studies the mechanical behaviour of rocks under stress: pore pressure, fracture pressure, rock strength, and in-situ stress, applied to wellbore stability, hydraulic fracturing design, and sanding prediction.
+
 
 ## Stress Fundamentals
 

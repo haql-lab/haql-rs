@@ -29,6 +29,9 @@ public:
   /// Zero all parameter gradients.
   void zero_grad();
 
+  void set_lr(Real lr) noexcept { lr_ = lr; }
+  Real lr() const noexcept { return lr_; }
+
 private:
   std::vector<ValuePtr> parameters_;
   Real lr_;

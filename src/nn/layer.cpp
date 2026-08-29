@@ -31,6 +31,55 @@ void Dense::init_xavier() {
       params_.push_back(b);
     }
   }
+  sync_weights();
+}
+
+/// Copy autograd Values' data into the contiguous raw weight mirrors.
+void Dense::sync_weights() {
+  raw_w_.resize(weights_.size());
+  for (std::size_t i = 0; i < weights_.size(); ++i)
+    raw_w_[i] = weights_[i]->data();
+  raw_gw_.resize(weights_.size());
+  if (use_bias_) {
+    raw_b_.resize(biases_.size());
+    for (std::size_t i = 0; i < biases_.size(); ++i)
+      raw_b_[i] = biases_[i]->data();
+    raw_gb_.resize(biases_.size());
+  }
+}
+
+/// Push accumulated raw gradients into the autograd Values' grad fields.
+void Dense::flush_grads() {
+  for (std::size_t i = 0; i < weights_.size(); ++i)
+    weights_[i]->set_grad(raw_gw_[i]);
+  if (use_bias_)
+    for (std::size_t i = 0; i < biases_.size(); ++i)
+      biases_[i]->set_grad(raw_gb_[i]);
+}
+
+/// Zero the contiguous raw gradient accumulators.
+void Dense::zero_grad_raw() {
+  std::fill(raw_gw_.begin(), raw_gw_.end(), 0.0);
+  std::fill(raw_gb_.begin(), raw_gb_.end(), 0.0);
+}
+
+void Dense::copy_raw_weights_from(const Dense& other) {
+  if (in_features_ != other.in_features_ ||
+      out_features_ != other.out_features_ ||
+      use_bias_ != other.use_bias_)
+    throw std::invalid_argument(
+      "Dense::copy_raw_weights_from: layer shape mismatch");
+  raw_w_ = other.raw_w_;
+  raw_b_ = other.raw_b_;
+}
+
+void Dense::accumulate_raw_grads_from(const Dense& other) {
+  if (raw_gw_.size() != other.raw_gw_.size() ||
+      raw_gb_.size() != other.raw_gb_.size())
+    throw std::invalid_argument(
+      "Dense::accumulate_raw_grads_from: layer shape mismatch");
+  for (std::size_t i = 0; i < raw_gw_.size(); ++i) raw_gw_[i] += other.raw_gw_[i];
+  for (std::size_t i = 0; i < raw_gb_.size(); ++i) raw_gb_[i] += other.raw_gb_[i];
 }
 
 std::vector<ValuePtr> Dense::forward(const std::vector<ValuePtr>& inputs) {
@@ -67,11 +116,12 @@ std::vector<Real> Dense::forward_raw(const std::vector<Real>& inputs) {
   std::vector<Real> outputs(out_features_, 0.0);
   for (Index j = 0; j < out_features_; ++j) {
     Real sum = 0.0;
+    const Real* wrow = raw_w_.data() + static_cast<std::size_t>(j) * in_features_;
     for (Index i = 0; i < in_features_; ++i) {
-      sum += weights_[j * in_features_ + i]->data() * inputs[i];
+      sum += wrow[i] * inputs[i];
     }
     if (use_bias_) {
-      sum += biases_[j]->data();
+      sum += raw_b_[j];
     }
     raw_preact_[j] = sum;
     outputs[j] = sum;
@@ -87,11 +137,13 @@ std::vector<Real> Dense::backward_raw(const std::vector<Real>& grad_output) {
   for (Index j = 0; j < out_features_; ++j) {
     Real go = grad_output[j];
     if (use_bias_) {
-      biases_[j]->accumulate_grad(go);
+      raw_gb_[j] += go;
     }
+    const Real* wrow = raw_w_.data() + static_cast<std::size_t>(j) * in_features_;
+    Real* grow = raw_gw_.data() + static_cast<std::size_t>(j) * in_features_;
     for (Index i = 0; i < in_features_; ++i) {
-      weights_[j * in_features_ + i]->accumulate_grad(go * raw_inputs_[i]);
-      grad_input[i] += go * weights_[j * in_features_ + i]->data();
+      grow[i] += go * raw_inputs_[i];
+      grad_input[i] += go * wrow[i];
     }
   }
 
@@ -169,8 +221,20 @@ std::vector<ValuePtr> MLP::forward(const std::vector<ValuePtr>& inputs) {
 }
 
 void MLP::zero_grad() {
-  for (auto& p : parameters()) {
-    p->set_grad(0.0);
+  for (auto& layer : layers_) {
+    layer->zero_grad_raw();
+  }
+}
+
+void MLP::sync_weights() {
+  for (auto& layer : layers_) {
+    layer->sync_weights();
+  }
+}
+
+void MLP::flush_grads() {
+  for (auto& layer : layers_) {
+    layer->flush_grads();
   }
 }
 
@@ -275,8 +339,29 @@ std::vector<ValuePtr> BranchedMLP::parameters() {
 }
 
 void BranchedMLP::zero_grad() {
-  for (auto& p : parameters()) {
-    p->set_grad(0.0);
+  for (auto& layer : shared_layers_) {
+    layer->zero_grad_raw();
+  }
+  for (auto& layer : pressure_branch_) {
+    layer->zero_grad_raw();
+  }
+}
+
+void BranchedMLP::sync_weights() {
+  for (auto& layer : shared_layers_) {
+    layer->sync_weights();
+  }
+  for (auto& layer : pressure_branch_) {
+    layer->sync_weights();
+  }
+}
+
+void BranchedMLP::flush_grads() {
+  for (auto& layer : shared_layers_) {
+    layer->flush_grads();
+  }
+  for (auto& layer : pressure_branch_) {
+    layer->flush_grads();
   }
 }
 

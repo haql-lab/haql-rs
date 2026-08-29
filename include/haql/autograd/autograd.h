@@ -104,6 +104,12 @@ ValuePtr value_log(const ValuePtr& a);
 ValuePtr value_pow(const ValuePtr& a, Real exponent);
 ValuePtr value_sqrt(const ValuePtr& a);
 
+// ── Free operators for ValuePtr (ergonomic: a + b where a,b are ValuePtr) ──
+inline ValuePtr operator+(const ValuePtr& a, const ValuePtr& b) { return value_add(a, b); }
+inline ValuePtr operator-(const ValuePtr& a, const ValuePtr& b) { return value_sub(a, b); }
+inline ValuePtr operator*(const ValuePtr& a, const ValuePtr& b) { return value_mul(a, b); }
+inline ValuePtr operator/(const ValuePtr& a, const ValuePtr& b) { return value_div(a, b); }
+
 } // namespace haql
 
 #endif

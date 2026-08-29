@@ -1,0 +1,41 @@
+name: haql CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        compiler: [clang, gcc]
+        build_type: [Release, Debug]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install deps (clang-16 + omp)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-16 libomp-16-dev || sudo apt-get install -y libomp-dev
+          clang++-16 --version
+          gcc --version
+      - name: Configure
+        run: |
+          if [ "${{ matrix.compiler }}" = "clang" ]; then
+            export CC=clang-16 CXX=clang++-16
+          else
+            export CC=gcc CXX=g++
+          fi
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DBUILD_TESTS=ON
+      - name: Build
+        run: cmake --build build -j$(nproc)
+      - name: CTest
+        run: ctest --test-dir build --output-on-failure
+      - name: Sanity benchmarks (smoke)
+        if: matrix.build_type == 'Release' && matrix.compiler == 'clang'
+        run: |
+          ./build/src/benchmark_fdm 10 || true
+          ./build/src/benchmark_spe1 5 || true
+          ./build/src/haql-rs --help || true
+          ./build/src/haql-rs validate --epochs 2 || true

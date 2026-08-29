@@ -1,4 +1,6 @@
 # Well Logging
+Well logging records continuous physical measurements along a borehole — resistivity, porosity, density, neutron, sonic, NMR, and image logs — used to identify pay zones, compute saturation, and correlate formations between wells.
+
 
 ## Logging Tools & Physics
 

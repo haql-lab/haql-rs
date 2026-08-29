@@ -1,7 +1,14 @@
 #include "haql/pinn/pinn2p.h"
+#include <algorithm>
 #include <cmath>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #include <iomanip>
 #include <iostream>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace haql {
 
@@ -114,7 +121,45 @@ std::vector<ValuePtr> TwoPhaseMLP::parameters() {
 }
 
 void TwoPhaseMLP::zero_grad() {
-  for (auto& p : parameters()) p->set_grad(0.0);
+  for (auto& l : shared_layers_) l->zero_grad_raw();
+  for (auto& l : p_branch_) l->zero_grad_raw();
+  for (auto& l : s_branch_) l->zero_grad_raw();
+}
+
+std::unique_ptr<TwoPhaseMLP> TwoPhaseMLP::clone() const {
+  auto c = std::make_unique<TwoPhaseMLP>(shared_sizes_, p_sizes_, s_sizes_);
+  c->sync_raw_from(*this);
+  return c;
+}
+
+void TwoPhaseMLP::sync_raw_from(const TwoPhaseMLP& master) {
+  for (Index i = 0; i < static_cast<Index>(shared_layers_.size()); ++i)
+    shared_layers_[i]->copy_raw_weights_from(*master.shared_layers_[i]);
+  for (Index i = 0; i < static_cast<Index>(p_branch_.size()); ++i)
+    p_branch_[i]->copy_raw_weights_from(*master.p_branch_[i]);
+  for (Index i = 0; i < static_cast<Index>(s_branch_.size()); ++i)
+    s_branch_[i]->copy_raw_weights_from(*master.s_branch_[i]);
+}
+
+void TwoPhaseMLP::accumulate_grads_from(const TwoPhaseMLP& worker) {
+  for (Index i = 0; i < static_cast<Index>(shared_layers_.size()); ++i)
+    shared_layers_[i]->accumulate_raw_grads_from(*worker.shared_layers_[i]);
+  for (Index i = 0; i < static_cast<Index>(p_branch_.size()); ++i)
+    p_branch_[i]->accumulate_raw_grads_from(*worker.p_branch_[i]);
+  for (Index i = 0; i < static_cast<Index>(s_branch_.size()); ++i)
+    s_branch_[i]->accumulate_raw_grads_from(*worker.s_branch_[i]);
+}
+
+void TwoPhaseMLP::sync_weights() {
+  for (auto& l : shared_layers_) l->sync_weights();
+  for (auto& l : p_branch_) l->sync_weights();
+  for (auto& l : s_branch_) l->sync_weights();
+}
+
+void TwoPhaseMLP::flush_grads() {
+  for (auto& l : shared_layers_) l->flush_grads();
+  for (auto& l : p_branch_) l->flush_grads();
+  for (auto& l : s_branch_) l->flush_grads();
 }
 
 // ── Residual helpers ─────────────────────────────────────────────────────
@@ -200,7 +245,8 @@ TwoPhasePINNSolver::TwoPhasePINNSolver(
   : model_(std::make_unique<TwoPhaseMLP>(
         shared_sizes, p_branch_sizes, s_branch_sizes)),
     reservoir_(reservoir),
-    optimizer_(std::make_unique<Adam>(model_->parameters(), lr)) {}
+    optimizer_(std::make_unique<Adam>(model_->parameters(), lr)),
+    base_lr_(lr) {}
 
 // ── Well-region weighting ────────────────────────────────────────────────
 
@@ -292,7 +338,9 @@ void TwoPhasePINNSolver::train(
     Real lambda_o, Real lambda_g,
     Real lambda_bc, Real lambda_icp, Real lambda_ics,
     Real lambda_well,
-    Index verbose)
+    Index verbose,
+    Index rar_interval,
+    Real grad_clip)
 {
   Real t_min = 0.0;
   Real t_max = t_max_ > 0.0 ? t_max_ : 1000.0;
@@ -315,6 +363,46 @@ void TwoPhasePINNSolver::train(
   well_xy.emplace_back(reservoir_.injector_well().x,
                        reservoir_.injector_well().y);
 
+  // ── Reference-pressure anchor points ──────────────────────────────
+  // Break the pure-Neumann null space by penalising deviation from
+  // initial pressure at far-field points at t > 0.
+  Real t_anchor = 0.5 * t_max;
+  Index n_anchor = 20;
+  std::vector<std::pair<Real,Real>> anchor_xy;
+  {
+    // Place anchor points uniformly, excluding a radius around each well
+    std::mt19937 rng(42);
+    std::uniform_real_distribution<Real> dist(0.0, 1.0);
+    Real well_excl = 0.15;
+    while (static_cast<Index>(anchor_xy.size()) < n_anchor) {
+      Real x = dist(rng), y = dist(rng);
+      bool too_close = false;
+      for (auto& w : well_xy) {
+        Real dx = x - w.first, dy = y - w.second;
+        if (dx*dx + dy*dy < well_excl * well_excl) { too_close = true; break; }
+      }
+      if (!too_close) anchor_xy.emplace_back(x, y);
+    }
+  }
+
+  // ── Thread-worker pool ─────────────────────────────────────────────
+  // Each worker owns an independent weight mirror + gradient buffers so
+  // forward/backward passes never share mutable state. With 1 worker
+  // (or no OpenMP) the code path is identical to the serial version.
+  Index nthreads = 1;
+#ifdef _OPENMP
+  if (nthreads_env_ > 0)
+    nthreads = std::min<Index>(nthreads_env_,
+                               static_cast<Index>(omp_get_max_threads()));
+  else
+    nthreads = std::min<Index>(8, static_cast<Index>(omp_get_max_threads()));
+#endif
+  std::vector<std::unique_ptr<TwoPhaseMLP>> workers;
+  workers.reserve(static_cast<std::size_t>(nthreads));
+  for (Index i = 0; i < nthreads; ++i) workers.push_back(model_->clone());
+
+  struct EvalPt { Real x, y, t; Real grad_p, grad_s; };
+
   for (Index epoch = 0; epoch < n_epochs; ++epoch) {
     if (sigma_start_ > 0.0 && sigma_end_ >= 0.0) {
       Real frac = static_cast<Real>(epoch) / static_cast<Real>(n_epochs);
@@ -330,17 +418,47 @@ void TwoPhasePINNSolver::train(
     Real w_well  = lambda_well * (target_loss / ema_well);
     Real w_bounds = lambda_icp * (target_loss / ema_bounds);
 
-    Index n_total_interior = n_interior + n_well_pde_ * 2;
-    auto colloc = (cluster_ratio_ > 0.0 && !well_xy.empty())
-      ? sampler_.sample_with_well_refinement(
-          n_total_interior, n_boundary, n_initial,
-          0.0, 1.0, 0.0, 1.0, t_min, t_max,
-          well_xy, cluster_ratio_, cluster_sigma_)
-      : sampler_.sample_2d(
-          n_total_interior, n_boundary, n_initial,
-          0.0, 1.0, 0.0, 1.0, t_min, t_max);
+Index n_rar = static_cast<Index>(rar_points_.size());
+    Index n_well_pde_total = n_well_pde_ * 2;
+    Index n_sample = n_interior - n_well_pde_total;
+    if (n_sample < 1) n_sample = 1;
+    Index n_total_interior = n_sample + n_rar + n_well_pde_total;
+    CollocationSampler::CollocationSet colloc;
+    bool use_adaptive = (cluster_ratio_ > 0.0 && !well_xy.empty());
+    if (use_adaptive) {
+      colloc = sampler_.sample_with_well_refinement(
+        n_total_interior, n_boundary, n_initial,
+        0.0, 1.0, 0.0, 1.0, t_min, t_max,
+        well_xy, cluster_ratio_, cluster_sigma_);
+    } else {
+      colloc.interior = sampler_.sample_rar(
+        n_total_interior, [&](Real x, Real y, Real t) -> Real {
+          // Quick residual proxy: distance to well + saturation magnitude
+          // suppress unused-parameter warning; t is in the signature but we use spatial proximity
+          (void)t;
+          Real dx_prod = x - reservoir_.producer_well().x;
+          Real dy_prod = y - reservoir_.producer_well().y;
+          Real dx_inj = x - reservoir_.injector_well().x;
+          Real dy_inj = y - reservoir_.injector_well().y;
+          Real dist_prod = std::sqrt(dx_prod*dx_prod + dy_prod*dy_prod);
+          Real dist_inj = std::sqrt(dx_inj*dx_inj + dy_inj*dy_inj);
+          Real well_penalty = 1.0/(dist_prod + dist_inj + 1e-6);
+          // Also penalize high-saturation regions (near producer)
+          Real sg_proxy = 0.5; // baseline
+          return well_penalty * (1.0 + sg_proxy);
+        },
+        0.0, 1.0, 0.0, 1.0, t_min, t_max,
+        5, 0.7);
+      // Initialize boundary and initial as empty/uniform
+      colloc.boundary = sampler_.sample_2d(
+        n_boundary, n_initial, 0,
+        0.0, 1.0, 0.0, 1.0, t_min, t_max).boundary;
+      colloc.initial = sampler_.sample_2d(
+        n_initial, 0, 0,
+        0.0, 1.0, 0.0, 1.0, t_min, t_max).initial;
+    }
 
-    // ── Well PDE collocation: overwrite points at well locations ──
+    // ── Inject well-PDE and RAR persistent points ───────────────────
     for (Index w = 0; w < n_well_pde_; ++w) {
       Real tw = t_min + (static_cast<Real>(w) + 0.5)
                / static_cast<Real>(n_well_pde_) * (t_max - t_min);
@@ -351,12 +469,21 @@ void TwoPhasePINNSolver::train(
       colloc.interior.at(n_well_pde_ + w, 1) = reservoir_.injector_well().y;
       colloc.interior.at(n_well_pde_ + w, 2) = tw;
     }
+    // ── Overwrite the last n_rar indices with RAR persistent points ──
+    // Well PDE points occupy indices [0, n_well_pde_total), sample points
+    // follow at [n_well_pde_total, n_well_pde_total + n_sample), and RAR
+    // points fill the remainder starting at n_well_pde_total + n_sample = n_total_interior - n_rar.
+    for (Index i = 0; i < n_rar; ++i) {
+      Index idx = n_total_interior - n_rar + i;
+      colloc.interior.at(idx, 0) = rar_points_[i].x;
+      colloc.interior.at(idx, 1) = rar_points_[i].y;
+      colloc.interior.at(idx, 2) = rar_points_[i].t;
+    }
 
     Real loss_o = 0.0, loss_g = 0.0;
     Real loss_well = 0.0;
     Real total_weight_sum = 0.0;
 
-    struct EvalPt { Real x, y, t; Real grad_p, grad_s; };
     std::vector<EvalPt> evals;
 
     auto add_grad = [&](Real x, Real y, Real t, Real gp, Real gs) {
@@ -423,77 +550,122 @@ void TwoPhasePINNSolver::train(
     }
 
     // ── PDE residual loss ───────────────────────────────────────────
-    for (Index i = 0; i < n_total_interior; ++i) {
-      Real x = colloc.interior.at(i, 0);
-      Real y = colloc.interior.at(i, 1);
-      Real t = colloc.interior.at(i, 2);
-
-      auto cc  = nn_fn(x, y, t);
-      auto tp  = nn_fn(x, y, t + eps);
-      auto xp  = nn_fn(x + eps, y, t);
-      auto xm  = nn_fn(x - eps, y, t);
-      auto yp  = nn_fn(x, y + eps, t);
-      auto ym  = nn_fn(x, y - eps, t);
-
-      struct Pt { Real x, y, t; } stencil[6] = {
-        {x, y, t}, {x, y, t+eps},
-        {x+eps, y, t}, {x-eps, y, t},
-        {x, y+eps, t}, {x, y-eps, t}
+    // Range processor so the loop can run chunked across thread-workers.
+    // Each worker uses its own weight mirror; results merge afterwards.
+    auto pde_range = [&](Index i0, Index i1, TwoPhaseMLP& net,
+                         Real& lo, Real& lg, Real& wsum,
+                         std::vector<EvalPt>& ev) {
+      auto nnf = [&](Real a, Real b, Real c) {
+        return net.forward_raw(a, b, c);
       };
-      Real pv_raw[6] = {cc.first, tp.first, xp.first, xm.first, yp.first, ym.first};
-      Real sv_raw[6] = {cc.second, tp.second, xp.second, xm.second, yp.second, ym.second};
+      auto push_grad = [&](Real gx, Real gy, Real gt, Real gp, Real gs) {
+        if (std::abs(gp) > 1e-15 || std::abs(gs) > 1e-15)
+          ev.push_back({gx, gy, gt, gp, gs});
+      };
+      for (Index i = i0; i < i1; ++i) {
+        Real x = colloc.interior.at(i, 0);
+        Real y = colloc.interior.at(i, 1);
+        Real t = colloc.interior.at(i, 2);
 
-      Real pv[6], sv[6], dcdp[6], dcds[6];
-      if (use_idw_constraint_) {
-        for (int si = 0; si < 6; ++si) {
-          auto [pc, dp] = constrain_p(stencil[si].x, stencil[si].y, pv_raw[si]);
-          auto [sc, ds] = constrain_s(stencil[si].x, stencil[si].y, sv_raw[si]);
-          pv[si] = pc; sv[si] = sc; dcdp[si] = dp; dcds[si] = ds;
+        auto cc  = nnf(x, y, t);
+        auto tp  = nnf(x, y, t + eps);
+        auto xp  = nnf(x + eps, y, t);
+        auto xm  = nnf(x - eps, y, t);
+        auto yp  = nnf(x, y + eps, t);
+        auto ym  = nnf(x, y - eps, t);
+
+        struct Pt { Real x, y, t; } stencil[6] = {
+          {x, y, t}, {x, y, t+eps},
+          {x+eps, y, t}, {x-eps, y, t},
+          {x, y+eps, t}, {x, y-eps, t}
+        };
+        Real pv_raw[6] = {cc.first, tp.first, xp.first, xm.first, yp.first, ym.first};
+        Real sv_raw[6] = {cc.second, tp.second, xp.second, xm.second, yp.second, ym.second};
+
+        Real pv[6], sv[6], dcdp[6], dcds[6];
+        if (use_idw_constraint_) {
+          for (int si = 0; si < 6; ++si) {
+            auto [pc, dp] = constrain_p(stencil[si].x, stencil[si].y, pv_raw[si]);
+            auto [sc, ds] = constrain_s(stencil[si].x, stencil[si].y, sv_raw[si]);
+            pv[si] = pc; sv[si] = sc; dcdp[si] = dp; dcds[si] = ds;
+          }
+        } else {
+          for (int si = 0; si < 6; ++si) {
+            pv[si] = pv_raw[si]; sv[si] = sv_raw[si];
+            dcdp[si] = 1.0; dcds[si] = 1.0;
+          }
         }
-      } else {
+
+        Real r_o = eval_oil_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
+                                      sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
+                                      x, y, reservoir_, eps);
+        Real r_g = eval_gas_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
+                                      sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
+                                      x, y, reservoir_, eps);
+
+        Real w = well_weight(x, y, well_xy);
+        wsum += w;
+        lo += w * r_o * r_o;
+        lg += w * r_g * r_g;
+
         for (int si = 0; si < 6; ++si) {
-          pv[si] = pv_raw[si]; sv[si] = sv_raw[si];
-          dcdp[si] = 1.0; dcds[si] = 1.0;
+          Real pv_p[6]; std::copy(pv, pv+6, pv_p); pv_p[si] += perturb_delta;
+          Real r_o_p = eval_oil_residual(pv_p[0], pv_p[1], pv_p[2], pv_p[3], pv_p[4], pv_p[5],
+                                          sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
+                                          x, y, reservoir_, eps);
+          Real r_g_p = eval_gas_residual(pv_p[0], pv_p[1], pv_p[2], pv_p[3], pv_p[4], pv_p[5],
+                                          sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
+                                          x, y, reservoir_, eps);
+          Real dr_o_dp = (r_o_p - r_o) / perturb_delta;
+          Real dr_g_dp = (r_g_p - r_g) / perturb_delta;
+
+          Real sv_p[6]; std::copy(sv, sv+6, sv_p); sv_p[si] += perturb_delta;
+          Real r_o_s = eval_oil_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
+                                          sv_p[0], sv_p[1], sv_p[2], sv_p[3], sv_p[4], sv_p[5],
+                                          x, y, reservoir_, eps);
+          Real r_g_s = eval_gas_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
+                                          sv_p[0], sv_p[1], sv_p[2], sv_p[3], sv_p[4], sv_p[5],
+                                          x, y, reservoir_, eps);
+          Real dr_o_ds = (r_o_s - r_o) / perturb_delta;
+          Real dr_g_ds = (r_g_s - r_g) / perturb_delta;
+
+          Real gp = 2.0 * w * (w_o * r_o * dr_o_dp + w_g * r_g * dr_g_dp);
+          Real gs = 2.0 * w * (w_o * r_o * dr_o_ds + w_g * r_g * dr_g_ds);
+          push_grad(stencil[si].x, stencil[si].y, stencil[si].t,
+                    gp * dcdp[si], gs * dcds[si]);
         }
       }
+    };
 
-      Real r_o = eval_oil_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
-                                    sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
-                                    x, y, reservoir_, eps);
-      Real r_g = eval_gas_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
-                                    sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
-                                    x, y, reservoir_, eps);
-
-      Real w = well_weight(x, y, well_xy);
-      total_weight_sum += w;
-      loss_o += w * r_o * r_o;
-      loss_g += w * r_g * r_g;
-
-      for (int si = 0; si < 6; ++si) {
-        Real pv_p[6]; std::copy(pv, pv+6, pv_p); pv_p[si] += perturb_delta;
-        Real r_o_p = eval_oil_residual(pv_p[0], pv_p[1], pv_p[2], pv_p[3], pv_p[4], pv_p[5],
-                                        sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
-                                        x, y, reservoir_, eps);
-        Real r_g_p = eval_gas_residual(pv_p[0], pv_p[1], pv_p[2], pv_p[3], pv_p[4], pv_p[5],
-                                        sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
-                                        x, y, reservoir_, eps);
-        Real dr_o_dp = (r_o_p - r_o) / perturb_delta;
-        Real dr_g_dp = (r_g_p - r_g) / perturb_delta;
-
-        Real sv_p[6]; std::copy(sv, sv+6, sv_p); sv_p[si] += perturb_delta;
-        Real r_o_s = eval_oil_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
-                                        sv_p[0], sv_p[1], sv_p[2], sv_p[3], sv_p[4], sv_p[5],
-                                        x, y, reservoir_, eps);
-        Real r_g_s = eval_gas_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
-                                        sv_p[0], sv_p[1], sv_p[2], sv_p[3], sv_p[4], sv_p[5],
-                                        x, y, reservoir_, eps);
-        Real dr_o_ds = (r_o_s - r_o) / perturb_delta;
-        Real dr_g_ds = (r_g_s - r_g) / perturb_delta;
-
-        Real gp = 2.0 * w * (w_o * r_o * dr_o_dp + w_g * r_g * dr_g_dp);
-        Real gs = 2.0 * w * (w_o * r_o * dr_o_ds + w_g * r_g * dr_g_ds);
-        add_grad(stencil[si].x, stencil[si].y, stencil[si].t,
-                 gp * dcdp[si], gs * dcds[si]);
+    {
+      std::vector<std::vector<EvalPt>> tev(static_cast<std::size_t>(nthreads));
+      std::vector<Real> tlo(static_cast<std::size_t>(nthreads), 0.0);
+      std::vector<Real> tlg(static_cast<std::size_t>(nthreads), 0.0);
+      std::vector<Real> tws(static_cast<std::size_t>(nthreads), 0.0);
+      Index per = (n_total_interior + nthreads - 1) / nthreads;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(static_cast<int>(nthreads))
+#endif
+      {
+        Index tid = 0;
+#ifdef _OPENMP
+        tid = static_cast<Index>(omp_get_thread_num());
+#endif
+        Index i0 = tid * per;
+        Index i1 = std::min(n_total_interior, i0 + per);
+        if (i0 < i1)
+          pde_range(i0, i1, *workers[static_cast<std::size_t>(tid)],
+                    tlo[static_cast<std::size_t>(tid)],
+                    tlg[static_cast<std::size_t>(tid)],
+                    tws[static_cast<std::size_t>(tid)],
+                    tev[static_cast<std::size_t>(tid)]);
+      }
+      for (Index t = 0; t < nthreads; ++t) {
+        loss_o += tlo[static_cast<std::size_t>(t)];
+        loss_g += tlg[static_cast<std::size_t>(t)];
+        total_weight_sum += tws[static_cast<std::size_t>(t)];
+        evals.insert(evals.end(), tev[static_cast<std::size_t>(t)].begin(),
+                     tev[static_cast<std::size_t>(t)].end());
       }
     }
 
@@ -561,6 +733,34 @@ void TwoPhasePINNSolver::train(
       add_grad(x, y, 0.0, w_ic * dLp, w_ic * dLs);
     }
 
+    // ── Reference-pressure anchor (break Neumann null space) ─────────
+    // Penalise |p(x,y,t_anchor) - p_init| at far-field points to
+    // anchor the absolute pressure level that pure Neumann + PDE
+    // residual cannot determine.
+    Real loss_anchor = 0.0;
+    Real lambda_anchor = 2.0;
+    {
+      Real inv_na = 1.0 / static_cast<Real>(n_anchor);
+      for (Index i = 0; i < n_anchor; ++i) {
+        Real x = anchor_xy[i].first;
+        Real y = anchor_xy[i].second;
+        Real p_raw;
+        if (use_idw_constraint_) {
+          auto raw = model_->forward_raw(x, y, t_anchor);
+          p_raw = constrain_p(x, y, raw.first).first;
+        } else {
+          p_raw = model_->forward_raw(x, y, t_anchor).first;
+        }
+        Real r_anchor = p_raw - 1.0;  // p_init = 1.0 (dimensionless)
+        loss_anchor += r_anchor * r_anchor;
+        Real dL = 2.0 * r_anchor * inv_na;
+        Real cd = 1.0;
+        if (use_idw_constraint_)
+          cd = constrain_p(x, y, model_->forward_raw(x, y, t_anchor).first).second;
+        add_grad(x, y, t_anchor, lambda_anchor * dL * cd, 0.0);
+      }
+    }
+
     // ── Saturation/pressure bounds (soft constraint) ─────────────────
     Real loss_bounds = 0.0;
     {
@@ -609,33 +809,66 @@ void TwoPhasePINNSolver::train(
     // Gradients computed analytically (no extra NN forward passes).
     Real loss_mass = 0.0;
     if (lambda_mass_conservation_ > 0.0 && n_total_interior > 0) {
-      // First pass: compute averages and cache point data
+      // First pass: compute averages and cache point data (parallel).
       struct PtData { Real x, y, t, p, sg, dcdp, dcds, Bo, Bg, Rs; };
-      std::vector<PtData> pt_data;
-      pt_data.reserve(static_cast<std::size_t>(n_total_interior));
-      Real mass_o_sum = 0.0, mass_g_sum = 0.0, t_sum = 0.0;
-
-      for (Index i = 0; i < n_total_interior; ++i) {
-        Real x = colloc.interior.at(i, 0);
-        Real y = colloc.interior.at(i, 1);
-        Real t = colloc.interior.at(i, 2);
-        auto raw = nn_fn(x, y, t);
-        Real p_raw = raw.first, s_raw = raw.second;
-        Real dcdp = 1.0, dcds = 1.0;
-        if (use_idw_constraint_) {
-          auto [pc, dp] = constrain_p(x, y, p_raw);
-          auto [sc, ds] = constrain_s(x, y, s_raw);
-          p_raw = pc; s_raw = sc; dcdp = dp; dcds = ds;
+      std::vector<std::vector<PtData>> tpt(static_cast<std::size_t>(nthreads));
+      std::vector<Real> tmo(static_cast<std::size_t>(nthreads), 0.0);
+      std::vector<Real> tmg(static_cast<std::size_t>(nthreads), 0.0);
+      std::vector<Real> tts(static_cast<std::size_t>(nthreads), 0.0);
+      Index mper = (n_total_interior + nthreads - 1) / nthreads;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(static_cast<int>(nthreads))
+#endif
+      {
+        Index tid = 0;
+#ifdef _OPENMP
+        tid = static_cast<Index>(omp_get_thread_num());
+#endif
+        auto& net = *workers[static_cast<std::size_t>(tid)];
+        auto& pd = tpt[static_cast<std::size_t>(tid)];
+        Real& mo = tmo[static_cast<std::size_t>(tid)];
+        Real& mg = tmg[static_cast<std::size_t>(tid)];
+        Real& ts = tts[static_cast<std::size_t>(tid)];
+        Index i0 = tid * mper;
+        Index i1 = std::min(n_total_interior, i0 + mper);
+        for (Index i = i0; i < i1; ++i) {
+          Real x = colloc.interior.at(i, 0);
+          Real y = colloc.interior.at(i, 1);
+          Real t = colloc.interior.at(i, 2);
+          auto raw = net.forward_raw(x, y, t);
+          Real p_raw = raw.first, s_raw = raw.second;
+          Real dcdp = 1.0, dcds = 1.0;
+          if (use_idw_constraint_) {
+            auto [pc, dp] = constrain_p(x, y, p_raw);
+            auto [sc, ds] = constrain_s(x, y, s_raw);
+            p_raw = pc; s_raw = sc; dcdp = dp; dcds = ds;
+          }
+          Real Bo = reservoir_.Bo(p_raw);
+          Real Bg = reservoir_.Bg(p_raw);
+          Real Rs = reservoir_.Rs(p_raw);
+          Real inv_Bo = 1.0 / Bo;
+          Real so = 1.0 - s_raw;
+          mo += reservoir_.phi() * so * inv_Bo;
+          mg += reservoir_.phi() * (s_raw / Bg + Rs * so * inv_Bo);
+          ts += t;
+          pd.push_back({x, y, t, p_raw, s_raw, dcdp, dcds, Bo, Bg, Rs});
         }
-        Real Bo = reservoir_.Bo(p_raw);
-        Real Bg = reservoir_.Bg(p_raw);
-        Real Rs = reservoir_.Rs(p_raw);
-        Real inv_Bo = 1.0 / Bo;
-        Real so = 1.0 - s_raw;
-        mass_o_sum += reservoir_.phi() * so * inv_Bo;
-        mass_g_sum += reservoir_.phi() * (s_raw / Bg + Rs * so * inv_Bo);
-        t_sum += t;
-        pt_data.push_back({x, y, t, p_raw, s_raw, dcdp, dcds, Bo, Bg, Rs});
+      }
+      std::vector<PtData> pt_data;
+      {
+        std::size_t total = 0;
+        for (auto& v : tpt) total += v.size();
+        pt_data.reserve(total);
+        for (auto& v : tpt)
+          pt_data.insert(pt_data.end(),
+                         std::make_move_iterator(v.begin()),
+                         std::make_move_iterator(v.end()));
+      }
+      Real mass_o_sum = 0.0, mass_g_sum = 0.0, t_sum = 0.0;
+      for (Index t = 0; t < nthreads; ++t) {
+        mass_o_sum += tmo[static_cast<std::size_t>(t)];
+        mass_g_sum += tmg[static_cast<std::size_t>(t)];
+        t_sum += tts[static_cast<std::size_t>(t)];
       }
 
       Real inv_N = 1.0 / static_cast<Real>(n_total_interior);
@@ -704,7 +937,8 @@ void TwoPhasePINNSolver::train(
                     + w_ic * loss_ic
                     + w_bounds * loss_bounds
                     + w_well * loss_well
-                    + lambda_mass_conservation_ * loss_mass;
+                    + lambda_mass_conservation_ * loss_mass
+                    + lambda_anchor * loss_anchor;
 
     // ── Update running EMAs for adaptive weighting ───────────────────
     ema_o     = ema_decay * ema_o     + (1.0 - ema_decay) * loss_o;
@@ -717,12 +951,119 @@ void TwoPhasePINNSolver::train(
     if (epoch_cb_)
       epoch_cb_(static_cast<int>(epoch), loss_o, loss_g, loss_bc, loss_ic, loss_bounds, total_loss);
 
-    model_->zero_grad();
-    for (auto& ep : evals) {
-      model_->forward_raw(ep.x, ep.y, ep.t);
-      model_->backward_raw(ep.grad_p, ep.grad_s);
+    // ── RAR: add high-residual points ────────────────────────────────
+    if (rar_interval > 0 && epoch % rar_interval == 0 && epoch < n_epochs - 1) {
+      Index n_candidates = std::max<Index>(n_interior / 10, 50);
+      Index n_add = std::max<Index>(n_candidates / 10, 5);
+      auto pool = (cluster_ratio_ > 0.0 && !well_xy.empty())
+        ? sampler_.sample_with_well_refinement(
+            n_candidates, 0, 0,
+            0.0, 1.0, 0.0, 1.0, t_min, t_max,
+            well_xy, cluster_ratio_, cluster_sigma_)
+        : sampler_.sample_2d(
+            n_candidates, 0, 0,
+            0.0, 1.0, 0.0, 1.0, t_min, t_max);
+
+      struct Cand { Real x, y, t; Real r; };
+      std::vector<Cand> cands;
+      cands.reserve(static_cast<std::size_t>(n_candidates));
+      for (Index ci = 0; ci < n_candidates; ++ci) {
+        Real xc = pool.interior.at(ci, 0);
+        Real yc = pool.interior.at(ci, 1);
+        Real tc = pool.interior.at(ci, 2);
+        auto cc  = nn_fn(xc, yc, tc);
+        auto tp  = nn_fn(xc, yc, tc + eps);
+        auto xp  = nn_fn(xc + eps, yc, tc);
+        auto xm  = nn_fn(xc - eps, yc, tc);
+        auto yp  = nn_fn(xc, yc + eps, tc);
+        auto ym  = nn_fn(xc, yc - eps, tc);
+        Real pv[6] = {cc.first, tp.first, xp.first, xm.first, yp.first, ym.first};
+        Real sv[6] = {cc.second, tp.second, xp.second, xm.second, yp.second, ym.second};
+        if (use_idw_constraint_) {
+          for (int si = 0; si < 6; ++si) {
+            pv[si] = constrain_p(xc, yc, pv[si]).first;
+            sv[si] = constrain_s(xc, yc, sv[si]).first;
+          }
+        }
+        Real r_o = eval_oil_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
+                                      sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
+                                      xc, yc, reservoir_, eps);
+        Real r_g = eval_gas_residual(pv[0], pv[1], pv[2], pv[3], pv[4], pv[5],
+                                      sv[0], sv[1], sv[2], sv[3], sv[4], sv[5],
+                                      xc, yc, reservoir_, eps);
+        cands.push_back({xc, yc, tc, std::abs(r_o) + std::abs(r_g)});
+      }
+      std::sort(cands.begin(), cands.end(),
+                [](const Cand& a, const Cand& b) { return a.r > b.r; });
+      for (Index ci = 0; ci < n_add && ci < static_cast<Index>(cands.size()); ++ci)
+        rar_points_.push_back({cands[ci].x, cands[ci].y, cands[ci].t});
     }
+
+    // ── Cosine LR schedule ───────────────────────────────────────────
+    if (cosine_decay_) {
+      Real frac = static_cast<Real>(epoch) / static_cast<Real>(n_epochs);
+      Real lr = cosine_lr_min_ratio_ * base_lr_
+              + 0.5 * (1.0 - cosine_lr_min_ratio_) * base_lr_
+                * (1.0 + std::cos(M_PI * frac));
+      optimizer_->set_lr(lr);
+    }
+
+    // ── Backward pass ────────────────────────────────────────────────
+    model_->zero_grad();
+    if (nthreads == 1 || evals.size() < 64) {
+      for (auto& ep : evals) {
+        model_->forward_raw(ep.x, ep.y, ep.t);
+        model_->backward_raw(ep.grad_p, ep.grad_s);
+      }
+    } else {
+      // Chunk eval points across workers; each accumulates into its own
+      // raw gradient buffers, reduced into the master afterwards.
+      Index n_ev = static_cast<Index>(evals.size());
+      Index eper = (n_ev + nthreads - 1) / nthreads;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(static_cast<int>(nthreads))
+#endif
+      {
+        Index tid = 0;
+#ifdef _OPENMP
+        tid = static_cast<Index>(omp_get_thread_num());
+#endif
+        auto& net = *workers[static_cast<std::size_t>(tid)];
+        net.zero_grad();
+        Index i0 = tid * eper;
+        Index i1 = std::min(n_ev, i0 + eper);
+        for (Index i = i0; i < i1; ++i) {
+          const auto& ep = evals[static_cast<std::size_t>(i)];
+          net.forward_raw(ep.x, ep.y, ep.t);
+          net.backward_raw(ep.grad_p, ep.grad_s);
+        }
+      }
+      for (auto& wk : workers) model_->accumulate_grads_from(*wk);
+    }
+
+    // Push contiguous raw gradients into the autograd Values for the
+    // optimizer, then re-sync raw weight mirrors after the step.
+    model_->flush_grads();
+
+    // ── Gradient clipping ────────────────────────────────────────────
+    if (grad_clip > 0.0) {
+      Real norm = 0.0;
+      for (auto& p : model_->parameters())
+        norm += p->grad() * p->grad();
+      norm = std::sqrt(norm + 1e-30);
+      if (norm > grad_clip) {
+        Real scale = grad_clip / norm;
+        for (auto& p : model_->parameters())
+          p->set_grad(p->grad() * scale);
+      }
+    }
+
     optimizer_->step();
+    model_->sync_weights();
+
+    // Push updated weights into all thread-worker mirrors.
+    if (nthreads > 1)
+      for (auto& wk : workers) wk->sync_raw_from(*model_);
 
     if (verbose > 0 && epoch % verbose == 0) {
       std::cout << std::setprecision(6)

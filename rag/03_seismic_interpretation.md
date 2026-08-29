@@ -1,4 +1,6 @@
 # Seismic Interpretation
+Seismic interpretation converts reflected seismic waves into geological models: mapping horizons, faults, and structures, and estimating rock and fluid properties (AVO, inversion, attributes) to identify drilling targets and reservoir compartments.
+
 
 ## Fundamentals
 

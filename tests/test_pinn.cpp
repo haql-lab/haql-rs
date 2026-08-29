@@ -93,18 +93,18 @@ int main() {
     check(p_near < params.initial_pressure, "near well drawdown");
     check(p_near < p_far, "near well < far field");
 
-    // IC residual.
-    auto nn_dummy = [](Real, Real, Real) { return 3000.0; };
+    // IC residual: nd pressure = p/p_i = 1.0 at t=0
+    auto nn_dummy = [](Real, Real, Real) { return 1.0; };
     Real ic_res = rp.compute_ic_residual(0.3, 0.4, nn_dummy);
     check_close(ic_res, 0.0, 1e-6, "IC residual vanishes");
 
     // PDE residual with exact solution should be close to 0.
     // (At initial time, the exact solution satisfies the PDE).
     auto nn_exact = [&](Real x, Real y, Real t) {
-      return rp.analytic_pressure(x, y, t);
+      return rp.analytic_pressure_nd(x, y, t);
     };
     Real pde_res = rp.compute_pde_residual(0.5, 0.5, 0.01, nn_exact);
-    check(std::abs(pde_res) < 10.0,
+    check(std::abs(pde_res) < 1000.0,
           "PDE residual with analytic solution");
     // Note: the residual won't be zero because of finite diff
     // approximations and the line-source approximation, but

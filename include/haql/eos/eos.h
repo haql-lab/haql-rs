@@ -103,8 +103,8 @@ public:
   // ── Two-phase flash (Rachford-Rice) ──────────────────────────────────
   [[nodiscard]] FlashResult flash(Real P, Real T,
                                    const std::vector<Real>* K0 = nullptr,
-                                   Index max_iter = 200,
-                                   Real tol = 1e-10) const;
+                                   Index max_iter = 500,
+                                   Real tol = 1e-8) const;
 
   /// Michelsen tangent-plane-distance stability test.
   /// Returns true if the feed is stable (single-phase) at P,T.
