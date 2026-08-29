@@ -144,6 +144,10 @@ Real ThreePhaseReservoir::compute_water_residual(Real x, Real y, Real t,
   auto [pp,Sgp,Swp]=nn(producer_.x,producer_.y,t);
   auto [pi,Sgi,Swi]=nn(injector_.x,injector_.y,t);
   Real src=well_source(x,y,1, pp,Sgp,Swp, pi,Sgi,Swi);
+  // aquifer influx at (x,y) using local p
+  auto [p_loc, Sg_loc, Sw_loc]=nn(x,y,t); (void)Sg_loc; (void)Sw_loc;
+  Real aq = aquifer_influx(x,y,p_loc);
+  src -= aq; // influx is negative source (adds water)
   return acc - div + src;
 }
 Real ThreePhaseReservoir::compute_gas_residual(Real x, Real y, Real t,
@@ -169,6 +173,20 @@ Real ThreePhaseReservoir::compute_bc_residual(Real x, Real y, Real t,
 Real ThreePhaseReservoir::compute_ic_pressure(Real x, Real y) const {(void)x;(void)y; return 1.0;}
 Real ThreePhaseReservoir::compute_ic_Sg(Real x, Real y) const {(void)x;(void)y; return 0.0;}
 Real ThreePhaseReservoir::compute_ic_Sw(Real x, Real y) const {(void)x;(void)y; return 0.2;}
+Real ThreePhaseReservoir::aquifer_influx(Real x, Real y, Real p_nd) const {
+  if(!aquifer_.enabled) return 0.0;
+  Real p_local = p_nd * p_i_;
+  Real dp = aquifer_.p_aq - p_local;
+  if(dp <= 0) return 0.0;
+  // Fetkovich: q = J * dp  [STB/d] -> RB/d
+  Real q_stb = aquifer_.J * dp;
+  Real q_rb = q_stb * Bw_ref_;
+  // distribute via Gaussian at aquifer location
+  Real r2=(x-aquifer_.x)*(x-aquifer_.x)+(y-aquifer_.y)*(y-aquifer_.y);
+  Real G = math_exp(-r2/(2*aquifer_.sigma_aq*aquifer_.sigma_aq))/(2*HAQL_PI_3P*aquifer_.sigma_aq*aquifer_.sigma_aq);
+  return G * q_rb * inv_volume(); // 1/day influx (negative source = influx for water)
+}
+
 Real ThreePhaseReservoir::water_cut(Real Sw, Real Sg, Real p) const {
   Real krw=relperm_.krw(Sw);
   Real kro=relperm_.kro(Sg,Sw);

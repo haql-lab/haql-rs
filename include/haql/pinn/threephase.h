@@ -120,6 +120,14 @@ inline CapillaryModel default_capillary() { return CapillaryModel(); }
 //  Oil:   d(phi So/Bo)/dt = div(To grad p) + q_o
 //  Water: d(phi Sw/Bw)/dt = div(Tw grad p) + q_w
 //  Gas:   d(phi (Sg/Bg + Rs So/Bo))/dt = div(Tg grad p) + q_g
+struct Aquifer {
+  Real p_aq{5000.0}; // psi aquifer pressure
+  Real J{10.0};      // STB/d/psi productivity (Fetkovich)
+  Real x{0.5}, y{0.0}; // location (bottom edge centre)
+  Real sigma_aq{0.05}; // width
+  bool enabled{false};
+};
+
 class ThreePhaseReservoir {
 public:
   ThreePhaseReservoir(const PVTTable& pvt, const ThreePhaseRelPerm& relperm,
@@ -202,6 +210,10 @@ public:
   const WellSpec3P& injector_well() const noexcept { return injector_; }
   Real inv_volume() const noexcept { return 1.0/(h_total_*L_*L_); }
   void set_sigma(Real s) noexcept { sigma_=s; }
+  void set_aquifer(Real p_aq, Real J, Real x=0.5, Real y=0.0, Real sigma_aq=0.1) { aquifer_={p_aq,J,x,y,sigma_aq,true}; }
+  void disable_aquifer() noexcept { aquifer_.enabled=false; }
+  const Aquifer& aquifer() const noexcept { return aquifer_; }
+  Real aquifer_influx(Real x, Real y, Real p_nd) const; // STB/d RB
 
   // water cut = qw / (qo+qw) at producer
   Real water_cut(Real Sw_prod, Real Sg_prod, Real p_prod) const;
@@ -220,6 +232,7 @@ private:
   WellSpec3P producer_{WellControl3P::BHP, 0.0, 1000.0, 0.95,0.95,0};
   Real sigma_{0.05};
   std::function<Real(Real,Real)> perm_func_{[](Real,Real){return 1.0;}};
+  Aquifer aquifer_;
   static constexpr Real eps_{1e-4};
   mutable Real well_p_prod_{0.0}, well_Sg_prod_{0.0}, well_Sw_prod_{0.2};
   mutable Real well_p_inj_{0.0}, well_Sg_inj_{0.0}, well_Sw_inj_{0.2};

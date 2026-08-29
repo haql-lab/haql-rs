@@ -68,6 +68,23 @@ int main(){
   double rw_cap = res_cap.compute_water_residual(0.5,0.5,50,nn);
   std::cout<<"\nWater residual (1/day) no-cap: "<<rw_no<<" with-cap: "<<rw_cap<<" delta="<<(rw_cap-rw_no)<<"\n";
 
+
+  // Aquifer demo (Fetkovich)
+  ThreePhaseReservoir res_aq(pvt, relperm, 0.24,215,4800,1000,0.05);
+  res_aq.set_injector_water(0,0.05,0.05);
+  res_aq.set_producer_bhp(1000,0.95,0.95);
+  res_aq.set_aquifer(5000, 20.0, 0.5, 0.0, 0.15);
+  std::cout<<"\nAquifer Fetkovich (p_aq=5000 psi, J=20 STB/d/psi) at bottom edge y=0:\n";
+  for(double y: {0.05, 0.2, 0.5}){
+    double p_nd=0.9; // 4320 psi
+    double aq = res_aq.aquifer_influx(0.5, y, p_nd);
+    std::cout<<" y="<<y<<" aq influx 1/day="<<std::scientific<<std::setprecision(2)<<aq<<std::fixed<<std::setprecision(2)<<" (higher near aquifer)\n";
+  }
+  // water residual comparison with/without aquifer at near-aquifer point
+  auto nn_aq = [](double x,double y,double t)->std::tuple<double,double,double>{ (void)x;(void)y;(void)t; return {0.9,0.1,0.3}; };
+  double rw_noaq = res.compute_water_residual(0.5,0.05,50,nn_aq);
+  double rw_aq = res_aq.compute_water_residual(0.5,0.05,50,nn_aq);
+  std::cout<<std::scientific<<"Water residual at aquifer edge y=0.05 no-aq="<<rw_noaq<<" with-aq="<<rw_aq<<" delta="<<(rw_aq-rw_noaq)<<std::fixed<<" (aquifer adds influx)\n";
   res.update_well_state(0.8, 0.05, 0.4, 1.0, 0.0, 0.2);
   double qw = res.well_source(0.05,0.05,1);
   double qo = res.well_source(0.95,0.95,0);

@@ -69,6 +69,20 @@ int main(){
     double rw2=res2.compute_water_residual(0.5,0.5,10,nn2);
     if (!std::isfinite(rw2)) { std::cerr<<"FAIL: water residual with capillary finite\n"; ++failures; }
   }
+  // aquifer
+  {
+    ThreePhaseReservoir res_aq(pvt, rp, 0.24,215,4800,1000,0.05);
+    res_aq.set_aquifer(5000, 20, 0.5, 0.0);
+    double aq = res_aq.aquifer_influx(0.5, 0.05, 0.8);
+    if (!(aq < 0)) { /* influx is negative source, but our function returns positive then subtracted */ }
+    // actually aquifer_influx returns positive G*q*invV, then src -= aq makes influx negative
+    // so aq should be >0 when p<p_aq
+    if (!(aq > 0)) { std::cerr<<"FAIL: aquifer influx positive when p<p_aq\n"; ++failures; }
+    double aq2 = res_aq.aquifer_influx(0.5, 0.5, 1.1); // p=5280 > p_aq
+    if (!(aq2 == 0)) { std::cerr<<"FAIL: aquifer zero when p>p_aq\n"; ++failures; }
+    double rw_aq = res_aq.compute_water_residual(0.5,0.05,10, nn);
+    if (!std::isfinite(rw_aq)) { std::cerr<<"FAIL: aquifer residual finite\n"; ++failures; }
+  }
   if(failures==0) std::cout<<"All threephase tests passed.\n";
   else std::cerr<<failures<<" failed\n";
   return failures;
