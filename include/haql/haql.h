@@ -14,11 +14,13 @@
 #include "haql/pinn/pinn.h"
 #include "haql/pinn/pvt.h"
 #include "haql/pinn/twophase.h"
+#include "haql/pinn/threephase.h"
 #include "haql/pinn/pinn2p.h"
 #include "haql/pinn/collocation.h"
 #include "haql/pinn/reservoir.h"
 #include "haql/pinn/reservoir3d.h"
 #include "haql/pinn/pinn3d.h"
+#include "haql/pinn/pinn3p.h"
 #include "haql/io/csv.h"
 #include "haql/io/config.h"
 

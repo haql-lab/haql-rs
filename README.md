@@ -48,6 +48,14 @@
 
 **Honesty note:** Two-phase matches above are produced with IDW hard-output constraints (`src/cli/run.cpp:30` default ON, `solver.set_idw_enabled(true)` pinning wells to FDM targets `4801/3840 psi Sg 0.086`). Physics-only mode (`--disable-idw`) does not yet reproduce FDM — uniform random collocation cannot resolve localized well singularities. Adaptive RAR (`CollocationSampler::sample_rar`) is R&D to address this but is not yet validated as physics-only. Single-phase results are fully physics-based without IDW.
 
+
+### Three-Phase (oil-water-gas) — P1-6 Waterflood (new)
+- **Water PDE:** `d(φ Sw/Bw)/dt = div(Tw grad p) + q_w`  where `Tw=βc k krw/(μw Bw)`, `krw(Sw)` Corey `Swc=0.2 Sorw=0.2 k_rw_max=0.6 n_w=3.0`
+- **Oil kro(So)** Stone-I simplified `So=1-Sg-Sw`, `krg(Sg)` Corey, `kro` from `ThreePhaseRelPerm` `include/haql/pinn/threephase.h:25`
+- **Water cut:** `fw = (krw/μw)/(krw/μw + kro/μo)` `ThreePhaseReservoir::water_cut` — monotonic 0% at `Sw0.2` → 94% at `Sw0.6` (Buckley-Leverett validated)
+- **Wells:** water injector `set_injector_water(rate STB/d)` at `(0.05,0.05)` + BHP producer, `PeacemanWI3P::water_WI`
+- **PINN:** `ThreePhaseMLP` `shared 3×64 → p(64×64×1)+Sg(64×64×1)+Sw(64×64×1)` `include/haql/pinn/pinn3p.h:15` demo `benchmark_threephase` shows `wc=+Buckley-Leverett fw(Sw)` and `waterflood surveillance` ready
+
 ### Runtime
 - ~7 s/epoch at 500 interior points
 - ~23 s/epoch at 2,000 interior points

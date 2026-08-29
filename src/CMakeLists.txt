@@ -11,9 +11,11 @@ set(HAQL_SOURCES
   pinn/reservoir.cpp
   pinn/pvt.cpp
   pinn/twophase.cpp
+  pinn/threephase.cpp
   pinn/pinn2p.cpp
   pinn/reservoir3d.cpp
   pinn/pinn3d.cpp
+  pinn/pinn3p.cpp
   eos/eos.cpp
   rag/rag.cpp
   license/license.cpp
@@ -42,7 +44,9 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/pinn.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/collocation.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/pinn3d.h
+  ${CMAKE_SOURCE_DIR}/include/haql/pinn/pinn3p.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/pvt.h
+  ${CMAKE_SOURCE_DIR}/include/haql/pinn/threephase.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/reservoir.h
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/reservoir3d.h
   ${CMAKE_SOURCE_DIR}/include/haql/io/csv.h
@@ -145,6 +149,10 @@ target_link_libraries(benchmark_eos PRIVATE haql_core)
 add_executable(haql_rag ../tools/rag_cli.cpp)
 target_link_libraries(haql_rag PRIVATE haql_core)
 
+
+# ── Three-phase waterflood benchmark (P1-6) ──────────────────────────
+add_executable(benchmark_threephase ../tools/benchmark_threephase.cpp)
+target_link_libraries(benchmark_threephase PRIVATE haql_core)
 # ── License tool (seller-side license server) ────────────────────────────
 add_executable(haql_license ../tools/license_cli.cpp)
 target_link_libraries(haql_license PRIVATE haql_core)
