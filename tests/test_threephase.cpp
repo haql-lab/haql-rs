@@ -56,6 +56,19 @@ int main(){
   double So=1-sg-sw;
   check(So>=0, "So non-negative");
 
+  // capillary
+  {
+    CapillaryModel cap;
+    if (!(cap.pcow(0.25) > cap.pcow(0.5))) { std::cerr<<"FAIL: pcow decreasing\n"; ++failures; }
+    if (!(cap.pcgo(0.05) < cap.pcgo(0.2))) { std::cerr<<"FAIL: pcgo increasing\n"; ++failures; }
+    if (!(cap.pcow(0.3) > 0 && cap.pcow(0.3) < 20)) { std::cerr<<"FAIL: pcow range\n"; ++failures; }
+    ThreePhaseReservoir res2(pvt, rp, 0.24,215,4800,1000,0.05);
+    CapillaryModel c; c.Pe_w=5.0; c.lambda_w=1.5;
+    res2.set_capillary(c);
+    auto nn2 = [](double x,double y,double t)->std::tuple<double,double,double>{ (void)x;(void)y;(void)t; return {0.9, 0.1, 0.35}; };
+    double rw2=res2.compute_water_residual(0.5,0.5,10,nn2);
+    if (!std::isfinite(rw2)) { std::cerr<<"FAIL: water residual with capillary finite\n"; ++failures; }
+  }
   if(failures==0) std::cout<<"All threephase tests passed.\n";
   else std::cerr<<failures<<" failed\n";
   return failures;

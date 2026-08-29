@@ -82,7 +82,37 @@ inline std::vector<PVTDataPoint> spe1_pvt_data_3p() {
     {9000.0, 1.1340, 0.000636, 564.0, 0.4638, 0.0205}
   };
 }
+// Brooks-Corey capillary: pc = Pe * Se^{-1/lambda}
+struct CapillaryModel {
+  Real Pe_w{2.0};      // psi entry pressure water-oil
+  Real lambda_w{2.0};  // pore size index
+  Real Pe_g{1.0};      // gas-oil
+  Real lambda_g{2.0};
+  Real S_wc{0.20}, S_or{0.20}, S_gc{0.05};
+  Real pcow(Real Sw) const {
+    if (Sw <= S_wc) return Pe_w * 10.0; // high
+    if (Sw >= 1.0 - S_or) return 0.0;
+    Real Se = (Sw - S_wc)/(1.0 - S_wc - S_or);
+    if (Se < 1e-6) Se = 1e-6;
+    return Pe_w * std::pow(Se, -1.0/lambda_w);
+  }
+  Real pcgo(Real Sg) const {
+    if (Sg <= S_gc) return 0.0;
+    if (Sg >= 1.0 - S_or) return Pe_g * 10.0;
+    Real Se = (Sg - S_gc)/(1.0 - S_gc - S_or);
+    if (Se < 1e-6) Se = 1e-6;
+    return Pe_g * std::pow(Se, -1.0/lambda_g);
+  }
+  Real dpcow_dSw(Real Sw) const {
+    Real eps=1e-5; return (pcow(Sw+eps)-pcow(Sw-eps))/(2*eps);
+  }
+  Real dpcgo_dSg(Real Sg) const {
+    Real eps=1e-5; return (pcgo(Sg+eps)-pcgo(Sg-eps))/(2*eps);
+  }
+};
+
 inline ThreePhaseRelPerm spe1_relperm_3p() { return ThreePhaseRelPerm(); }
+inline CapillaryModel default_capillary() { return CapillaryModel(); }
 
 // Three-phase (oil-water-gas) reservoir, 2-D areal, thickness-integrated
 // Saturations: So + Sg + Sw = 1
@@ -142,6 +172,10 @@ public:
   Real kro(Real Sg, Real Sw) const { return relperm_.kro(Sg, Sw); }
   Real krg(Real Sg) const { return relperm_.krg(Sg); }
   Real krw(Real Sw) const { return relperm_.krw(Sw); }
+  Real pcow(Real Sw) const { return cap_.pcow(Sw); }
+  Real pcgo(Real Sg) const { return cap_.pcgo(Sg); }
+  const CapillaryModel& capillary() const noexcept { return cap_; }
+  void set_capillary(const CapillaryModel& c){ cap_=c; }
 
   Real Bo_ref() const noexcept { return Bo_ref_; }
   Real Bg_ref() const noexcept { return Bg_ref_; }
@@ -175,6 +209,7 @@ public:
 private:
   PVTTable pvt_;
   ThreePhaseRelPerm relperm_;
+  CapillaryModel cap_;
   Real phi_, k_, p_i_;
   static constexpr Real BETA_C = 0.001127;
   Real L_{10000.0}, h_total_{100.0};

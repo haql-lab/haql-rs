@@ -106,10 +106,16 @@ static Real compute_T(const ThreePhaseReservoir& res, Real x, Real y, Real p_nd,
   Real krg=res.krg(Sg); Real kro=res.kro(Sg,Sw);
   return res.flux_scale()*k*(krg/(res.mug(p_nd)*res.Bg(p_nd)) + res.Rs(p_nd)*kro/(res.muo(p_nd)*res.Bo(p_nd)));
 }
+// Capillary-corrected phase pressure: pw = p - pcow(Sw), pg = p + pcgo(Sg), po = p
+static Real phase_pressure(const ThreePhaseReservoir& res, Real p, Real Sg, Real Sw, int phase){
+  if(phase==1) return p - res.pcow(Sw)/res.p_i(); // nd: pc/p_i
+  if(phase==2) return p + res.pcgo(Sg)/res.p_i();
+  return p;
+}
 static Real div_T_grad(const ThreePhaseReservoir& res, Real x, Real y,
   const std::function<std::tuple<Real,Real,Real>(Real,Real)>& pg_at, Real eps, int phase){
   auto getT=[&](Real xp, Real yp){ auto [p,Sg,Sw]=pg_at(xp,yp); return compute_T(res,xp,yp,p,Sg,Sw,phase); };
-  auto getP=[&](Real xp, Real yp){ auto [p,Sg,Sw]=pg_at(xp,yp); (void)Sg;(void)Sw; return p; };
+  auto getP=[&](Real xp, Real yp){ auto [p,Sg,Sw]=pg_at(xp,yp); return phase_pressure(res,p,Sg,Sw,phase); };
   Real ph=getP(x,y), pxp=getP(x+eps,y), pxm=getP(x-eps,y), pyp=getP(x,y+eps), pym=getP(x,y-eps);
   Real Th=getT(x,y), Txp=getT(x+eps,y), Txm=getT(x-eps,y), Typ=getT(x,y+eps), Tym=getT(x,y-eps);
   Real Txp_ =0.5*(Th+Txp), Txm_=0.5*(Th+Txm), Typ_=0.5*(Th+Typ), Tym_=0.5*(Th+Tym);

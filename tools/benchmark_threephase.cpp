@@ -46,11 +46,33 @@ int main(){
   }
 
   // Well source check
+
+  // Capillary curves
+  CapillaryModel cap = default_capillary();
+  cap.Pe_w=3.0; cap.lambda_w=2.0; cap.Pe_g=2.0; cap.lambda_g=2.0;
+  ThreePhaseReservoir res_cap(pvt, relperm, 0.24,215,4800,1000,0.05);
+  res_cap.set_capillary(cap);
+  res_cap.set_injector_water(5000,0.05,0.05);
+  res_cap.set_producer_bhp(1000,0.95,0.95);
+  std::cout<<"\nCapillary Brooks-Corey (Pe_w=3 psi, lambda=2):\n";
+  std::cout<<" Sw   pcow(psi)   pcgo(psi)   pw(psi)@p=4800\n";
+  for(double Sw: {0.22,0.3,0.4,0.5,0.6}){
+    double Sg=0.05;
+    double pcow=cap.pcow(Sw), pcgo=cap.pcgo(Sg);
+    double pw=4800 - pcow;
+    std::cout<<std::setw(4)<<Sw<<" "<<std::setw(8)<<pcow<<" "<<std::setw(8)<<pcgo<<" "<<std::setw(8)<<pw<<"\n";
+  }
+  // compare water residual with/without capillary
+  auto nn = [](double x,double y,double t)->std::tuple<double,double,double>{ (void)x;(void)y;(void)t; return {0.9,0.1,0.35}; };
+  double rw_no = res.compute_water_residual(0.5,0.5,50,nn);
+  double rw_cap = res_cap.compute_water_residual(0.5,0.5,50,nn);
+  std::cout<<"\nWater residual (1/day) no-cap: "<<rw_no<<" with-cap: "<<rw_cap<<" delta="<<(rw_cap-rw_no)<<"\n";
+
   res.update_well_state(0.8, 0.05, 0.4, 1.0, 0.0, 0.2);
   double qw = res.well_source(0.05,0.05,1);
   double qo = res.well_source(0.95,0.95,0);
   std::cout<<"\nWell source (1/day) water injector: "<<qw<<" oil producer: "<<qo<<"\n";
 
-  std::cout<<"\nP1-6 water phase MVP: oil+water+gas with capillary-free p, Corey kr, water cut & Buckley-Leverett ready.\n";
+  std::cout<<"\nP1-6 water phase: oil+water+gas with Brooks-Corey capillary, Corey kr, water cut & Buckley-Leverett ready.\n";
   return 0;
 }
