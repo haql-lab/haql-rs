@@ -32,6 +32,11 @@ jobs:
         run: cmake --build build -j$(nproc)
       - name: CTest
         run: ctest --test-dir build --output-on-failure
+      - name: Cache-guard regression (WHATIF never-before-seen rates)
+        if: matrix.build_type == 'Release' && matrix.compiler == 'clang'
+        run: |
+          python3.12 tools/test_whatif_cache_guard.py
+          python3.12 tools/test_ground_truth.py
       - name: Sanity benchmarks (smoke)
         if: matrix.build_type == 'Release' && matrix.compiler == 'clang'
         run: |
