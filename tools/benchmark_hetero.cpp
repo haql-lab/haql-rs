@@ -146,7 +146,6 @@ int main(int argc, char* argv[]) {
   params.well_y = 0.5;
 
   ReservoirPhysics physics(params);
-
   // Smooth sinusoidal permeability: k(y) = 10 + 9*sin(2πy), range [1, 19] md.
   // Continuous and differentiable — no gradient explosion.
   physics.set_perm_function([](Real x, Real y) -> Real {
@@ -164,6 +163,7 @@ int main(int argc, char* argv[]) {
   // ── FDM Reference ────────────────────────────────────────────────────
   std::cout << "Running FDM (forward Euler, heterogeneous)... " << std::flush;
   FDMConfig fdm_cfg;
+  fdm_cfg.well_sigma = 0.05;
   FDMSolver fdm(fdm_cfg, physics);
   Tensor fdm_result = fdm.solve();
   std::cout << "done.\n";
@@ -183,7 +183,6 @@ int main(int argc, char* argv[]) {
   std::cout << "done.\n";
   std::cout << "Training " << n_epochs << " epochs...\n";
 
-  // Fix: use RAR for well singularity, needed for 99.9%
   solver.train_adaptive(200, 50, 30, n_epochs, 50, 5, 0.2, 1.0, 2.0, 5.0, 1.0,
                std::max(Index(1), n_epochs / 20));
 

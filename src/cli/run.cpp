@@ -69,6 +69,7 @@ int cmd_run(const ParsedArgs& args) {
 
   TwoPhasePINNSolver solver(
     {3, 64, 64, 64}, {64, 64, 1}, {64, 64, 1}, res, args.lr);
+  if (args.disable_idw) solver.set_hard_ic(true); // P0.1: hard IC for physics-only
   solver.set_seed(42); // explicit determinism: same what-if → same collocation → reproducible threshold
   solver.set_well_pde_collocation(static_cast<Index>(args.well_pde));
   solver.set_t_max(args.t_max);

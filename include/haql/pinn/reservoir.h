@@ -133,6 +133,9 @@ public:
 
   const ReservoirParams& params() const noexcept { return params_; }
 
+  void set_well_sigma(Real s) noexcept { well_sigma_ = s; }
+  Real well_sigma() const noexcept { return well_sigma_; }
+
   /// Analytic pressure (returns dimensional pressure, takes dim coords).
   Real analytic_pressure(Real x, Real y, Real t) const;
 

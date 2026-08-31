@@ -99,6 +99,7 @@ public:
   /// Enable IDW hard-output constraints at well locations.
   /// p and Sg are pinned exactly to targets via Shepard weighting + distance product.
   void set_idw_enabled(bool en) noexcept { use_idw_constraint_ = en; }
+  void set_hard_ic(bool en) noexcept { use_hard_ic_ = en; }
 
   /// Enable global mass conservation constraint.
   /// Adds a loss term: (V_initial - V_current + cumulative_production)²
@@ -172,6 +173,7 @@ private:
   Real well_weight_sigma_{0.05};
 
   bool use_idw_constraint_{false};
+  bool use_hard_ic_{false};
   Real lambda_mass_conservation_{0.0};
 
   /// Well target values (dimensional psi for pressure, fraction for Sg).
@@ -202,6 +204,9 @@ private:
 
   /// Sg = sg_inj*w_inj + sg_prod*w_prod + d_inj*d_prod*tanh(sg_raw)
   std::pair<Real, Real> constrain_s(Real x, Real y, Real sg_raw) const;
+
+  /// Hard IC: p = 1 + (t/t_max)*p_raw, Sg = (t/t_max)*sg_raw
+  std::pair<Real, Real> hard_ic_adjust(Real p_raw, Real s_raw, Real t, Real& dp, Real& ds) const;
 
   /// Compute Peaceman well-equation residuals at all wells.
   /// Returns (r_oil_producer, r_gas_producer, r_oil_injector, r_gas_injector).

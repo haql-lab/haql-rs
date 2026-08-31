@@ -511,10 +511,13 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     // ── Update well-block state at mid-time for Peaceman coupling ──
     if (!use_idw_constraint_) {
       Real t_mid = 0.5 * (t_min + t_max);
-      auto [pp, sp] = nn_fn(reservoir_.producer_well().x,
+      auto [pp_raw, sp_raw] = nn_fn(reservoir_.producer_well().x,
                             reservoir_.producer_well().y, t_mid);
-      auto [pi, si] = nn_fn(reservoir_.injector_well().x,
+      auto [pi_raw, si_raw] = nn_fn(reservoir_.injector_well().x,
                              reservoir_.injector_well().y, t_mid);
+      Real dp1, ds1, dp2, ds2;
+      auto [pp, sp] = hard_ic_adjust(pp_raw, sp_raw, t_mid, dp1, ds1);
+      auto [pi, si] = hard_ic_adjust(pi_raw, si_raw, t_mid, dp2, ds2);
       reservoir_.update_well_state(pp, sp, pi);
 
       // ── Peaceman well-equation loss (skipped when IDW active) ──
@@ -533,25 +536,39 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         loss_well = r_op * r_op + r_gp * r_gp + r_oi * r_oi + r_gi * r_gi;
 
         Real pd = 1e-6;
-        auto [pp2, _] = nn_fn(reservoir_.producer_well().x,
+        auto [pp2_raw, sp2_raw] = nn_fn(reservoir_.producer_well().x,
                                reservoir_.producer_well().y, t_mid);
-        auto [pi2, _i] = nn_fn(reservoir_.injector_well().x,
+        auto [pi2_raw, si2_raw] = nn_fn(reservoir_.injector_well().x,
                                 reservoir_.injector_well().y, t_mid);
-
+        Real dph1, dsh1, dph2, dsh2;
+        auto [pp2, sp2] = hard_ic_adjust(pp2_raw, sp2_raw, t_mid, dph1, dsh1);
+        auto [pi2, si2] = hard_ic_adjust(pi2_raw, si2_raw, t_mid, dph2, dsh2);
         Real r_op2, r_gp2, r_oi2, r_gi2;
-        compute_peaceman_residuals(pp2 + pd, sp, pi2, si, r_op2, r_gp2, r_oi2, r_gi2);
+        {
+          Real d1, d2; auto [pp_p, sp_p] = hard_ic_adjust(pp2_raw + pd, sp2_raw, t_mid, d1, d2);
+          compute_peaceman_residuals(pp_p, sp_p, pi2, si2, r_op2, r_gp2, r_oi2, r_gi2);
+        }
         r_op2 *= norm_o; r_gp2 *= norm_g; r_oi2 *= norm_o; r_gi2 *= norm_g;
         Real dr_well_dp_prod = ((r_op2*r_op2+r_gp2*r_gp2+r_oi2*r_oi2+r_gi2*r_gi2) - loss_well) / pd;
 
-        compute_peaceman_residuals(pp2, sp + pd, pi2, si, r_op2, r_gp2, r_oi2, r_gi2);
+        {
+          Real d1, d2; auto [pp_p, sp_p] = hard_ic_adjust(pp2_raw, sp2_raw + pd, t_mid, d1, d2);
+          compute_peaceman_residuals(pp_p, sp_p, pi2, si2, r_op2, r_gp2, r_oi2, r_gi2);
+        }
         r_op2 *= norm_o; r_gp2 *= norm_g; r_oi2 *= norm_o; r_gi2 *= norm_g;
         Real dr_well_ds_prod = ((r_op2*r_op2+r_gp2*r_gp2+r_oi2*r_oi2+r_gi2*r_gi2) - loss_well) / pd;
 
-        compute_peaceman_residuals(pp2, sp, pi2 + pd, si, r_op2, r_gp2, r_oi2, r_gi2);
+        {
+          Real d1, d2; auto [pi_p, si_p] = hard_ic_adjust(pi2_raw + pd, si2_raw, t_mid, d1, d2);
+          compute_peaceman_residuals(pp2, sp2, pi_p, si_p, r_op2, r_gp2, r_oi2, r_gi2);
+        }
         r_op2 *= norm_o; r_gp2 *= norm_g; r_oi2 *= norm_o; r_gi2 *= norm_g;
         Real dr_well_dp_inj = ((r_op2*r_op2+r_gp2*r_gp2+r_oi2*r_oi2+r_gi2*r_gi2) - loss_well) / pd;
 
-        compute_peaceman_residuals(pp2, sp, pi2, si + pd, r_op2, r_gp2, r_oi2, r_gi2);
+        {
+          Real d1, d2; auto [pi_p, si_p] = hard_ic_adjust(pi2_raw, si2_raw + pd, t_mid, d1, d2);
+          compute_peaceman_residuals(pp2, sp2, pi_p, si_p, r_op2, r_gp2, r_oi2, r_gi2);
+        }
         r_op2 *= norm_o; r_gp2 *= norm_g; r_oi2 *= norm_o; r_gi2 *= norm_g;
         Real dr_well_ds_inj = ((r_op2*r_op2+r_gp2*r_gp2+r_oi2*r_oi2+r_gi2*r_gi2) - loss_well) / pd;
 
@@ -596,16 +613,22 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         Real sv_raw[6] = {cc.second, tp.second, xp.second, xm.second, yp.second, ym.second};
 
         Real pv[6], sv[6], dcdp[6], dcds[6];
+        // Hard IC first, then IDW
+        Real pv_h[6], sv_h[6], dhp[6], dhs[6];
+        for (int si = 0; si < 6; ++si) {
+          auto [ph, sh] = hard_ic_adjust(pv_raw[si], sv_raw[si], stencil[si].t, dhp[si], dhs[si]);
+          pv_h[si] = ph; sv_h[si] = sh;
+        }
         if (use_idw_constraint_) {
           for (int si = 0; si < 6; ++si) {
-            auto [pc, dp] = constrain_p(stencil[si].x, stencil[si].y, pv_raw[si]);
-            auto [sc, ds] = constrain_s(stencil[si].x, stencil[si].y, sv_raw[si]);
-            pv[si] = pc; sv[si] = sc; dcdp[si] = dp; dcds[si] = ds;
+            auto [pc, dp] = constrain_p(stencil[si].x, stencil[si].y, pv_h[si]);
+            auto [sc, ds] = constrain_s(stencil[si].x, stencil[si].y, sv_h[si]);
+            pv[si] = pc; sv[si] = sc; dcdp[si] = dp*dhp[si]; dcds[si] = ds*dhs[si];
           }
         } else {
           for (int si = 0; si < 6; ++si) {
-            pv[si] = pv_raw[si]; sv[si] = sv_raw[si];
-            dcdp[si] = 1.0; dcds[si] = 1.0;
+            pv[si] = pv_h[si]; sv[si] = sv_h[si];
+            dcdp[si] = dhp[si]; dcds[si] = dhs[si];
           }
         }
 
@@ -703,47 +726,55 @@ Index n_rar = static_cast<Index>(rar_points_.size());
 
       auto nn_p = [this](Real xp, Real yp, Real tp) {
         Real raw = model_->forward_raw(xp, yp, tp).first;
+        Real dp, ds; auto [ph, sh] = hard_ic_adjust(raw, 0, tp, dp, ds);
         if (use_idw_constraint_)
-          return constrain_p(xp, yp, raw).first;
-        return raw;
+          return constrain_p(xp, yp, ph).first;
+        return ph;
       };
       Real bc_val = reservoir_.compute_bc_residual(x, y, t, nn_p);
       loss_bc += bc_val * bc_val;
 
       Real dL2 = (2.0 * inv_nb) * bc_val;
       Real cd = 1.0;
-      if (use_idw_constraint_)
-        cd = constrain_p(x, y, model_->forward_raw(x, y, t).first).second;
+      {
+        Real raw = model_->forward_raw(x, y, t).first;
+        Real dp, ds; auto [ph, sh] = hard_ic_adjust(raw, 0, t, dp, ds);
+        cd = dp;
+        if (use_idw_constraint_)
+          cd *= constrain_p(x, y, ph).second;
+      }
       add_grad(x, y, t, w_bc * dL2 * cd, 0.0);
     }
 
     // ── Initial condition loss ───────────────────────────────────────
     Real loss_ic = 0.0;
-    Real inv_ni = n_initial > 0
-      ? 1.0 / static_cast<Real>(n_initial) : 0.0;
+    if (!use_hard_ic_) {
+      Real inv_ni = n_initial > 0
+        ? 1.0 / static_cast<Real>(n_initial) : 0.0;
 
-    for (Index i = 0; i < n_initial; ++i) {
-      Real x = colloc.initial.at(i, 0);
-      Real y = colloc.initial.at(i, 1);
+      for (Index i = 0; i < n_initial; ++i) {
+        Real x = colloc.initial.at(i, 0);
+        Real y = colloc.initial.at(i, 1);
 
-      Real p_ic, s_ic, dcdp_ic, dcds_ic;
-      if (use_idw_constraint_) {
-        auto raw = model_->forward_raw(x, y, 0.0);
-        auto [pc, dp] = constrain_p(x, y, raw.first);
-        auto [sc, ds] = constrain_s(x, y, raw.second);
-        p_ic = pc; s_ic = sc; dcdp_ic = dp; dcds_ic = ds;
-      } else {
-        auto raw = model_->forward_raw(x, y, 0.0);
-        p_ic = raw.first; s_ic = raw.second;
-        dcdp_ic = 1.0; dcds_ic = 1.0;
+        Real p_ic, s_ic, dcdp_ic, dcds_ic;
+        if (use_idw_constraint_) {
+          auto raw = model_->forward_raw(x, y, 0.0);
+          auto [pc, dp] = constrain_p(x, y, raw.first);
+          auto [sc, ds] = constrain_s(x, y, raw.second);
+          p_ic = pc; s_ic = sc; dcdp_ic = dp; dcds_ic = ds;
+        } else {
+          auto raw = model_->forward_raw(x, y, 0.0);
+          Real dp, ds; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, 0.0, dp, ds);
+          p_ic = ph; s_ic = sh; dcdp_ic = dp; dcds_ic = ds;
+        }
+        Real r_icp = p_ic - 1.0;
+        Real r_ics = s_ic - 0.0;
+        loss_ic += r_icp * r_icp + r_ics * r_ics;
+
+        Real dLp = (2.0 * inv_ni) * r_icp * dcdp_ic;
+        Real dLs = (2.0 * inv_ni) * r_ics * dcds_ic;
+        add_grad(x, y, 0.0, w_ic * dLp, w_ic * dLs);
       }
-      Real r_icp = p_ic - 1.0;
-      Real r_ics = s_ic - 0.0;
-      loss_ic += r_icp * r_icp + r_ics * r_ics;
-
-      Real dLp = (2.0 * inv_ni) * r_icp * dcdp_ic;
-      Real dLs = (2.0 * inv_ni) * r_ics * dcds_ic;
-      add_grad(x, y, 0.0, w_ic * dLp, w_ic * dLs);
     }
 
     // ── Reference-pressure anchor (break Neumann null space) ─────────
@@ -758,18 +789,21 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         Real x = anchor_xy[i].first;
         Real y = anchor_xy[i].second;
         Real p_raw;
+        Real cd = 1.0;
         if (use_idw_constraint_) {
           auto raw = model_->forward_raw(x, y, t_anchor);
-          p_raw = constrain_p(x, y, raw.first).first;
+          Real dp, ds; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, t_anchor, dp, ds);
+          p_raw = constrain_p(x, y, ph).first;
+          cd = dp * constrain_p(x, y, ph).second;
         } else {
-          p_raw = model_->forward_raw(x, y, t_anchor).first;
+          auto raw = model_->forward_raw(x, y, t_anchor);
+          Real dp, ds; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, t_anchor, dp, ds);
+          p_raw = ph;
+          cd = dp;
         }
         Real r_anchor = p_raw - 1.0;  // p_init = 1.0 (dimensionless)
         loss_anchor += r_anchor * r_anchor;
         Real dL = 2.0 * r_anchor * inv_na;
-        Real cd = 1.0;
-        if (use_idw_constraint_)
-          cd = constrain_p(x, y, model_->forward_raw(x, y, t_anchor).first).second;
         add_grad(x, y, t_anchor, lambda_anchor * dL * cd, 0.0);
       }
     }
@@ -789,12 +823,13 @@ Index n_rar = static_cast<Index>(rar_points_.size());
 
         for (const auto& w : well_xy) {
           auto raw = nn_fn(w.first, w.second, tw);
-          Real pp = raw.first, sp = raw.second;
-          Real dcdp = 1.0, dcds = 1.0;
+          Real dp_h, ds_h; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, tw, dp_h, ds_h);
+          Real pp = ph, sp = sh;
+          Real dcdp = dp_h, dcds = ds_h;
           if (use_idw_constraint_) {
-            auto [pc, dp] = constrain_p(w.first, w.second, raw.first);
-            auto [sc, ds] = constrain_s(w.first, w.second, raw.second);
-            pp = pc; sp = sc; dcdp = dp; dcds = ds;
+            auto [pc, dp] = constrain_p(w.first, w.second, ph);
+            auto [sc, ds] = constrain_s(w.first, w.second, sh);
+            pp = pc; sp = sc; dcdp = dp*dp_h; dcds = ds*ds_h;
           }
 
           if (pp < pw_min) {
@@ -850,11 +885,13 @@ Index n_rar = static_cast<Index>(rar_points_.size());
           Real t = colloc.interior.at(i, 2);
           auto raw = net.forward_raw(x, y, t);
           Real p_raw = raw.first, s_raw = raw.second;
-          Real dcdp = 1.0, dcds = 1.0;
+          Real dp_h, ds_h; auto [ph, sh] = hard_ic_adjust(p_raw, s_raw, t, dp_h, ds_h);
+          p_raw = ph; s_raw = sh;
+          Real dcdp = dp_h, dcds = ds_h;
           if (use_idw_constraint_) {
             auto [pc, dp] = constrain_p(x, y, p_raw);
             auto [sc, ds] = constrain_s(x, y, s_raw);
-            p_raw = pc; s_raw = sc; dcdp = dp; dcds = ds;
+            p_raw = pc; s_raw = sc; dcdp *= dp; dcds *= ds;
           }
           Real Bo = reservoir_.Bo(p_raw);
           Real Bg = reservoir_.Bg(p_raw);
@@ -897,8 +934,12 @@ Index n_rar = static_cast<Index>(rar_points_.size());
       Real py = reservoir_.producer_well().y;
       Real ix = reservoir_.injector_well().x;
       Real iy = reservoir_.injector_well().y;
-      auto [pp_mid, sp_mid] = nn_fn(px, py, 0.5 * t_avg);
-      auto [pi_mid, si_mid] = nn_fn(ix, iy, 0.5 * t_avg);
+      auto [pp_raw, sp_raw] = nn_fn(px, py, 0.5 * t_avg);
+      auto [pi_raw, si_raw] = nn_fn(ix, iy, 0.5 * t_avg);
+      Real d1, ds1, d2, ds2;
+      auto [pp_mid, sp_mid2] = hard_ic_adjust(pp_raw, sp_raw, 0.5*t_avg, d1, ds1);
+      auto [pi_mid, si_mid2] = hard_ic_adjust(pi_raw, si_raw, 0.5*t_avg, d2, ds2);
+      (void)sp_mid2; (void)si_mid2;
       if (use_idw_constraint_) {
         pp_mid = constrain_p(px, py, pp_mid).first;
         pi_mid = constrain_p(ix, iy, pi_mid).first;
@@ -1188,13 +1229,30 @@ std::pair<Real, Real> TwoPhasePINNSolver::constrain_s(
   return {s_c, d_prod_val * (1.0 - t_val * t_val)};
 }
 
+std::pair<Real, Real> TwoPhasePINNSolver::hard_ic_adjust(Real p_raw, Real s_raw, Real t, Real& dp, Real& ds) const {
+  if (!use_hard_ic_) { dp = 1.0; ds = 1.0; return {p_raw, s_raw}; }
+  Real tn = t / (t_max_ > 0 ? t_max_ : 150.0);
+  if (tn < 0) tn = 0; if (tn > 1) tn = 1;
+  Real tp = std::tanh(p_raw);
+  Real ts = std::tanh(s_raw);
+  dp = tn * 0.2 * (1 - tp*tp);
+  ds = tn * 0.05 * (1 - ts*ts);
+  Real p = 1.0 + tn * 0.2 * tp;
+  Real s = tn * 0.05 * (ts + 1.0); // map tanh [-1,1] -> [0,0.1] at tn=1
+  if (s < 0) s = 0;
+  if (s > 0.8) s = 0.8;
+  return {p, s};
+}
+
 std::pair<Real, Real> TwoPhasePINNSolver::predict(Real x, Real y, Real t) {
   auto [p_raw, s_raw] = model_->forward_raw(x, y, t);
+  Real dp, ds;
+  auto [p_h, s_h] = hard_ic_adjust(p_raw, s_raw, t, dp, ds);
   if (use_idw_constraint_) {
-    return {constrain_p(x, y, p_raw).first,
-            constrain_s(x, y, s_raw).first};
+    return {constrain_p(x, y, p_h).first,
+            constrain_s(x, y, s_h).first};
   }
-  return {p_raw, s_raw};
+  return {p_h, s_h};
 }
 
 } // namespace haql
