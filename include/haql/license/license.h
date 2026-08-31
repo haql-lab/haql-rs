@@ -66,11 +66,14 @@ bool verify_payload(const std::vector<uint8_t>& payload,
                     const std::vector<uint8_t>& sig);
 
 // Build a license code from fields. Returns "" on error (sets *error).
+// hwid: optional hardware binding (if empty, current host HWID is used)
 std::string make_license(const std::string& company, const std::string& tier,
                          int seats, const std::string& exp,
                          const std::string& issuer,
                          const std::vector<uint8_t>& priv_key,
-                         std::string* error = nullptr);
+                         std::string* error = nullptr,
+                         const std::string& hwid = "");
+std::string get_hwid();
 
 // Parse + validate a license string. `pub_key` = 64-byte ed25519 key.
 // `now_iso` defaults to today (UTC) if empty.

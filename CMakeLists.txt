@@ -39,7 +39,13 @@ else()
       -Wl,-z,relro,-z,now            # RELRO + BIND_NOW
       -Wl,-z,noexecstack             # NX stack
       -Wl,--as-needed
+      -s                             # strip symbols (harder to decompile)
     )
+  endif()
+  # Release strip (harder to decompile)
+  if(CMAKE_BUILD_TYPE STREQUAL "Release")
+    add_compile_options(-ffunction-sections -fdata-sections)
+    add_link_options(-Wl,--gc-sections -Wl,--strip-all)
   endif()
 endif()
 

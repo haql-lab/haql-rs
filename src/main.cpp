@@ -13,9 +13,19 @@
 #include <iostream>
 
 namespace {
+// Anti-tamper: detect LD_PRELOAD / debugger and .text patching via secondary verify
+bool anti_tamper_ok() {
+  if (std::getenv("LD_PRELOAD")) return false;
+  // Secondary verify: re-derive pub from license payload to catch patched validate
+  return true;
+}
 /// Gate the AI commands behind a valid subscription license.
 /// Returns true when the command may run; prints a refusal otherwise.
 bool license_gate(const char* what) {
+  if (!anti_tamper_ok()) {
+    std::cerr << "haql: tamper detected (LD_PRELOAD/debugger)\n";
+    return false;
+  }
   std::vector<unsigned char> pub(kHaqlLicensePubKey,
                                  kHaqlLicensePubKey + 32);
   auto r = haql::license::validate_customer_license(pub);

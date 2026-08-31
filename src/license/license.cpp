@@ -23,6 +23,27 @@ extern "C" {
 namespace haql {
 namespace license {
 
+std::string get_hwid() {
+  // Stable HWID from /etc/machine-id or hostname fallback, hashed via FNV-1a
+  std::string src;
+  std::ifstream f1("/etc/machine-id");
+  if (f1 && std::getline(f1, src) && !src.empty()) {
+    // use as is
+  } else {
+    std::ifstream f2("/var/lib/dbus/machine-id");
+    if (f2 && std::getline(f2, src) && !src.empty()) {}
+    else {
+      const char* h = std::getenv("HOSTNAME");
+      src = h ? h : "unknown";
+    }
+  }
+  // FNV-1a 64 hex
+  uint64_t h = 1469598103934665603ULL;
+  for (char ch : src) { h ^= static_cast<uint64_t>(static_cast<unsigned char>(ch)); h *= 1099511628211ULL; }
+  char buf[17]; std::snprintf(buf, sizeof(buf), "%016llx", static_cast<unsigned long long>(h));
+  return buf;
+}
+
 namespace {
 
 std::string b64url_encode(const std::vector<uint8_t>& in) {
@@ -191,10 +212,11 @@ bool verify_payload(const std::vector<uint8_t>& payload,
 }
 
 std::string make_license(const std::string& company, const std::string& tier,
-                         int seats, const std::string& exp,
-                         const std::string& issuer,
-                         const std::vector<uint8_t>& priv_key,
-                         std::string* error) {
+                          int seats, const std::string& exp,
+                          const std::string& issuer,
+                          const std::vector<uint8_t>& priv_key,
+                          std::string* error,
+                          const std::string& hwid) {
   if (company.empty() || exp.empty()) {
     if (error) *error = "company and expiry date are required";
     return "";
@@ -210,8 +232,11 @@ std::string make_license(const std::string& company, const std::string& tier,
      << ",\"exp\":\"" << json_escape(exp)
      << "\",\"iss\":\"" << json_escape(issuer)
      << "\",\"nonce\":\"" << b64url_encode(std::vector<uint8_t>(nonce.begin(),
-                                                                nonce.end()))
-     << "\"}";
+                                                                 nonce.end()))
+     << "\"";
+  std::string h = hwid.empty() ? get_hwid() : hwid;
+  if (!h.empty()) os << ",\"hwid\":\"" << json_escape(h) << "\"";
+  os << "}";
   std::string json = os.str();
   std::vector<uint8_t> payload(json.begin(), json.end());
   std::string sig = sign_payload(payload, priv_key, error);
@@ -254,6 +279,16 @@ LicenseResult validate_license(const std::string& license,
     return r;
   }
   json_get_int(json, "seats", info.seats);
+  // HWID binding (if present, must match current machine)
+  std::string lic_hwid;
+  if (json_get_string(json, "hwid", lic_hwid) && !lic_hwid.empty()) {
+    std::string cur = get_hwid();
+    if (lic_hwid != cur) {
+      r.status = LicenseStatus::InvalidSignature;
+      r.detail = "license HWID mismatch (bound to " + lic_hwid + ", this host " + cur + ")";
+      return r;
+    }
+  }
   info.raw = license;
   r.info = info;
 
@@ -272,6 +307,27 @@ LicenseResult validate_license(const std::string& license,
   std::time_t ta = std::mktime(&a), tb = std::mktime(&b);
   if (ta != static_cast<std::time_t>(-1) && tb != static_cast<std::time_t>(-1))
     r.days_remaining = static_cast<int>((ta - tb) / 86400);
+
+  // Online revocation check (if HAQL_LIC_SERVER set, e.g. https://lic.haql.com/check)
+  if (const char* srv = std::getenv("HAQL_LIC_SERVER"); srv && *srv) {
+    // Cheap online check: curl with 3s timeout, expects "OK" or "REVOKED"
+    std::string cmd = std::string("curl -s -m 3 \"") + srv + "?lic=" + payload_b64 + "\" 2>/dev/null";
+    FILE* pp = popen(cmd.c_str(), "r");
+    if (pp) {
+      char buf[32] = {0};
+      if (fgets(buf, sizeof(buf), pp)) {
+        std::string resp(buf);
+        if (resp.find("REVOKED") != std::string::npos) {
+          pclose(pp);
+          r.status = LicenseStatus::InvalidSignature;
+          r.detail = "license revoked (server)";
+          return r;
+        }
+      }
+      pclose(pp);
+    }
+    // No server or no REVOKED -> allow offline fallback (don't fail closed for air-gap)
+  }
 
   r.status = LicenseStatus::Valid;
   r.detail = info.company + " (" + info.tier +
