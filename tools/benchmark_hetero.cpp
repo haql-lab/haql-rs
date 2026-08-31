@@ -183,7 +183,8 @@ int main(int argc, char* argv[]) {
   std::cout << "done.\n";
   std::cout << "Training " << n_epochs << " epochs...\n";
 
-  solver.train(200, 50, 30, n_epochs, 1.0, 2.0, 5.0, 1.0,
+  // Fix: use RAR for well singularity, needed for 99.9%
+  solver.train_adaptive(200, 50, 30, n_epochs, 50, 5, 0.2, 1.0, 2.0, 5.0, 1.0,
                std::max(Index(1), n_epochs / 20));
 
   // ── Compare ──────────────────────────────────────────────────────────
