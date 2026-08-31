@@ -75,6 +75,8 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.eval_time = std::atof(argv[++i]);
     } else if ((match(a, "--output") || match(a, "-o")) && i + 1 < argc) {
       args.output = argv[++i];
+    } else if ((match(a, "--perm-map") || match(a, "--perm_map")) && i + 1 < argc) {
+      args.perm_map = argv[++i];
     } else if ((match(a, "--injector-rate") || match(a, "--inj")) && i + 1 < argc) {
       args.injector_rate = std::atof(argv[++i]);
     } else if ((match(a, "--producer-rate") || match(a, "--prod")) && i + 1 < argc) {
@@ -177,6 +179,7 @@ void print_usage(const char* prog, Command cmd) {
             << "  --well-pde <n>     Well PDE collocation points (default: 100)\n"
             << "  --eval-time <val>  Evaluation time in days (default: 100.0)\n"
               << "  --pvt <spe1|punq>   PVT table (default: spe1, punq = PUNQ-S3)\n"
+              << "  --perm-map <csv>    Permeability map CSV (51×51 or any grid, bilinear)\n"
               << "  --x-inj <v>         Injector x (default: 0.05)\n"
               << "  --y-inj <v>         Injector y (default: 0.05)\n"
               << "  --x-prod <v>        Producer x (default: 0.95)\n"
@@ -186,7 +189,8 @@ void print_usage(const char* prog, Command cmd) {
               << "  --no-cosine-decay   Disable cosine LR decay (enabled by default)\n\n"
             << "Examples:\n"
             << "  " << prog << " run -e 50 -n 800 -k 215 --phi 0.24\n"
-            << "  " << prog << " run --perm 100 --phi 0.3 --pi 5000 --inj 8000 --prod 15000\n\n"
+            << "  " << prog << " run --perm 100 --phi 0.3 --pi 5000 --inj 8000 --prod 15000\n"
+            << "  " << prog << " run --perm-map spe10_layer42_51x51.csv -e 50 --phi 0.171\n\n"
             << "Predict options:\n"
             << "  --x <val>  X coordinate (default: 0.5)\n"
             << "  --y <val>  Y coordinate (default: 0.5)\n"

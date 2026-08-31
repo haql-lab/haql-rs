@@ -28,6 +28,39 @@ int cmd_run(const ParsedArgs& args) {
 
   TwoPhaseReservoir res(pvt, relperm, phi, k_md, p_i, 1000.0, 0.05);
 
+  // Optional heterogeneous permeability map (SPE-10 etc): CSV  N×M bilinear
+  if (!args.perm_map.empty()) {
+    auto perm_grid = haql::read_csv(args.perm_map);
+    if (perm_grid.shape(0) == 0 || perm_grid.shape(1) == 0) {
+      std::cerr << "perm-map: empty or unreadable: " << args.perm_map << "\n";
+      return 1;
+    }
+    Index nr = perm_grid.shape(0), nc = perm_grid.shape(1);
+    Real perm_avg = 0; for (Index i=0;i<nr;i++) for (Index j=0;j<nc;j++) perm_avg += perm_grid.at(i,j);
+    perm_avg /= static_cast<Real>(nr*nc);
+    if (!args.quiet) std::cout << "[perm-map] loaded " << nr << "×" << nc << " from " << args.perm_map << " avg " << perm_avg << " md\n";
+    // Capture grid by value for lambda (copy)
+    res.set_perm_function([perm_grid, nr, nc](Real x, Real y) -> Real {
+      // x,y in [0,1] → grid indices
+      Real fx = x * static_cast<Real>(nc-1);
+      Real fy = y * static_cast<Real>(nr-1);
+      Index ix = static_cast<Index>(fx); Index iy = static_cast<Index>(fy);
+      if (ix >= nc-1) ix = nc-2; if (iy >= nr-1) iy = nr-2;
+      if (ix < 0) ix = 0; if (iy < 0) iy = 0;
+      Real dx = fx - static_cast<Real>(ix);
+      Real dy = fy - static_cast<Real>(iy);
+      Real v00 = perm_grid.at(iy, ix);
+      Real v10 = perm_grid.at(iy, ix+1);
+      Real v01 = perm_grid.at(iy+1, ix);
+      Real v11 = perm_grid.at(iy+1, ix+1);
+      Real v0 = v00*(1-dx) + v10*dx;
+      Real v1 = v01*(1-dx) + v11*dx;
+      Real v = v0*(1-dy) + v1*dy;
+      if (v < 0.1) v = 0.1;
+      return v;
+    });
+  }
+
   // Override well rates if provided via CLI (defaults are -1.0 = unset)
   double prod_rate = args.producer_rate >= 0 ? args.producer_rate : 20000.0;
   double inj_rate = args.injector_rate >= 0 ? args.injector_rate : 10000.0;

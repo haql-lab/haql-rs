@@ -43,6 +43,7 @@ struct ParsedArgs {
   double target_prod_psi{-1.0};
   double target_sg{-1.0};
   std::string output;
+  std::string perm_map;
   int grid{0};
   int rar_interval{0};
   double grad_clip{0.0};
