@@ -43,9 +43,9 @@ ParsedArgs parse_args(int argc, char* argv[]) {
     const char* a = argv[i];
     if (match(a, "--help") || match(a, "-h")) {
       args.help = true;
-    } else if (match(a, "--quiet")) {
+    } else if (match(a, "--quiet") || match(a, "-q")) {
       args.quiet = true;
-    } else if (match(a, "--epochs") && i + 1 < argc) {
+    } else if ((match(a, "--epochs") || match(a, "-e")) && i + 1 < argc) {
       args.epochs = static_cast<int>(std::atol(argv[++i]));
     } else if (match(a, "--lr") && i + 1 < argc) {
       args.lr = std::atof(argv[++i]);
@@ -61,29 +61,29 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.lambda_well = std::atof(argv[++i]);
     } else if (match(a, "--weight-well") && i + 1 < argc) {
       args.weight_well = std::atof(argv[++i]);
-    } else if (match(a, "--interior") && i + 1 < argc) {
+    } else if ((match(a, "--interior") || match(a, "-n") || match(a, "--n")) && i + 1 < argc) {
       args.interior = static_cast<int>(std::atol(argv[++i]));
     } else if (match(a, "--boundary") && i + 1 < argc) {
       args.boundary = static_cast<int>(std::atol(argv[++i]));
     } else if (match(a, "--initial") && i + 1 < argc) {
       args.initial = static_cast<int>(std::atol(argv[++i]));
-    } else if (match(a, "--t-max") && i + 1 < argc) {
+    } else if ((match(a, "--t-max") || match(a, "--tmax")) && i + 1 < argc) {
       args.t_max = std::atof(argv[++i]);
     } else if (match(a, "--well-pde") && i + 1 < argc) {
       args.well_pde = static_cast<int>(std::atol(argv[++i]));
     } else if (match(a, "--eval-time") && i + 1 < argc) {
       args.eval_time = std::atof(argv[++i]);
-    } else if (match(a, "--output") && i + 1 < argc) {
+    } else if ((match(a, "--output") || match(a, "-o")) && i + 1 < argc) {
       args.output = argv[++i];
-    } else if (match(a, "--injector-rate") && i + 1 < argc) {
+    } else if ((match(a, "--injector-rate") || match(a, "--inj")) && i + 1 < argc) {
       args.injector_rate = std::atof(argv[++i]);
-    } else if (match(a, "--producer-rate") && i + 1 < argc) {
+    } else if ((match(a, "--producer-rate") || match(a, "--prod")) && i + 1 < argc) {
       args.producer_rate = std::atof(argv[++i]);
-    } else if (match(a, "--porosity") && i + 1 < argc) {
+    } else if ((match(a, "--porosity") || match(a, "--phi")) && i + 1 < argc) {
       args.porosity = std::atof(argv[++i]);
-    } else if (match(a, "--permeability") && i + 1 < argc) {
+    } else if ((match(a, "--permeability") || match(a, "--perm") || match(a, "-k")) && i + 1 < argc) {
       args.permeability = std::atof(argv[++i]);
-    } else if (match(a, "--p-init") && i + 1 < argc) {
+    } else if ((match(a, "--p-init") || match(a, "--pi")) && i + 1 < argc) {
       args.p_init = std::atof(argv[++i]);
     } else if (match(a, "--pvt") && i + 1 < argc) {
       std::string v = argv[++i];
@@ -96,7 +96,7 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.x_prod = std::atof(argv[++i]);
     } else if (match(a, "--y-prod") && i + 1 < argc) {
       args.y_prod = std::atof(argv[++i]);
-    } else if (match(a, "--disable-idw")) {
+    } else if (match(a, "--disable-idw") || match(a, "--no-idw")) {
       args.disable_idw = true;
     } else if (match(a, "--target-inj") && i + 1 < argc) {
       args.target_inj_psi = std::atof(argv[++i]);
@@ -153,37 +153,40 @@ void print_usage(const char* prog, Command cmd) {
             << "  validate    Run validation benchmarks\n"
             << "  predict     Train and predict at a single point\n"
             << "  status      Show model status\n\n"
-            << "Run options:\n"
-            << "  --epochs <n>       Training epochs (default: 200)\n"
-            << "  --lr <val>         Learning rate (default: 0.001)\n"
+            << "Run options (short aliases in []):\n"
+            << "  -e, --epochs <n>              Training epochs (default: 200)\n"
+            << "  --lr <val>                    Learning rate (default: 0.001)\n"
+            << "  -n, --interior <n>            Interior collocation points (default: 2000)\n"
+            << "  -k, --perm, --permeability <v> Permeability in md (default: 215)  [was --permeability]\n"
+            << "  --phi, --porosity <v>         Porosity (default: 0.242)  [was --porosity]\n"
+            << "  --pi, --p-init <v>            Initial pressure psi (default: 4800)\n"
+            << "  --inj, --injector-rate <v>    Injector rate (bbl/d)\n"
+            << "  --prod, --producer-rate <v>   Producer rate (bbl/d)\n"
+            << "  --tmax, --t-max <val>         Max time days (default: 150.0)\n"
+            << "  --no-idw, --disable-idw       Disable hard well constraints\n"
+            << "  -o, --output <file>           CSV output path\n"
+            << "  -q, --quiet                   Suppress progress bar\n"
             << "  --lambda-oil <v>   Oil PDE loss weight (default: 1.0)\n"
             << "  --lambda-gas <v>   Gas PDE loss weight (default: 1.0)\n"
             << "  --lambda-bc <v>    BC loss weight (default: 2.0)\n"
             << "  --lambda-ic <v>    IC loss weight (default: 5.0)\n"
             << "  --lambda-well <v>  Peaceman well-equation weight (default: 0.5)\n"
             << "  --weight-well <v>  Well-region loss weighting (default: 50)\n"
-            << "  --interior <n>     Interior collocation points (default: 2000)\n"
             << "  --boundary <n>     Boundary collocation points (default: 200)\n"
             << "  --initial <n>      Initial collocation points (default: 100)\n"
-            << "  --t-max <val>      Max simulation time (default: 150.0)\n"
             << "  --well-pde <n>     Well PDE collocation points (default: 100)\n"
             << "  --eval-time <val>  Evaluation time in days (default: 100.0)\n"
-<< "  --output <file>    CSV output path\n"
-             << "  --injector-rate <v> Override injector rate (bbl/d)\n"
-             << "  --producer-rate <v> Override producer rate (bbl/d)\n"
-             << "  --porosity <v>      Override porosity (default: 0.242)\n"
-             << "  --permeability <v>  Override permeability in md (default: 215)\n"
-             << "  --p-init <v>        Override initial pressure in psi (default: 4800)\n"
               << "  --pvt <spe1|punq>   PVT table (default: spe1, punq = PUNQ-S3)\n"
               << "  --x-inj <v>         Injector x (default: 0.05)\n"
               << "  --y-inj <v>         Injector y (default: 0.05)\n"
               << "  --x-prod <v>        Producer x (default: 0.95)\n"
               << "  --y-prod <v>        Producer y (default: 0.95)\n"
-<< "  --disable-idw       Disable hard well constraints\n"
               << "  --rar-interval <n>  RAR adaptive sampling frequency (default: 0=off)\n"
               << "  --grad-clip <v>     Gradient clipping threshold (default: 0=off)\n"
-              << "  --no-cosine-decay   Disable cosine LR decay (enabled by default)\n"
-              << "  --quiet            Suppress progress bar\n\n"
+              << "  --no-cosine-decay   Disable cosine LR decay (enabled by default)\n\n"
+            << "Examples:\n"
+            << "  " << prog << " run -e 50 -n 800 -k 215 --phi 0.24\n"
+            << "  " << prog << " run --perm 100 --phi 0.3 --pi 5000 --inj 8000 --prod 15000\n\n"
             << "Predict options:\n"
             << "  --x <val>  X coordinate (default: 0.5)\n"
             << "  --y <val>  Y coordinate (default: 0.5)\n"
