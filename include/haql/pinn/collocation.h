@@ -34,8 +34,10 @@ public:
     Real tmin, Real tmax);
 
   /// Generate collocation points with higher density near well locations.
-  /// Uses a mixture: (1-ratio)*n points are uniform, ratio*n are Gaussian-clustered
-  /// around each well location. Clustering is in (x,y) only; t is uniform.
+  /// Uses a mixture: (1-ratio)*n points are uniform, ratio*n are well-refined:
+  /// half Gaussian-clustered and half inverse-square radial (p(r)∝1/r² on
+  /// [1e-4,0.25]) to match the 1/L² Darcy source singularity q*Bo/(h·L²).
+  /// Clustering is in (x,y) only; t is uniform.
   /// @param wells  List of (x, y) well locations to refine near.
   /// @param cluster_ratio  Fraction of points to cluster near wells (0-1).
   /// @param cluster_sigma  Standard deviation of Gaussian clustering (in [0,1]).

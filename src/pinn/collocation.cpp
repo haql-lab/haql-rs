@@ -72,7 +72,17 @@ CollocationSampler::CollocationSet CollocationSampler::sample_with_well_refineme
   std::uniform_real_distribution<Real> dist_x(xmin, xmax);
   std::uniform_real_distribution<Real> dist_y(ymin, ymax);
   std::uniform_real_distribution<Real> dist_t(tmin, tmax);
+  std::uniform_real_distribution<Real> uni01(0.0, 1.0);
   std::normal_distribution<Real> gauss(0.0, cluster_sigma);
+  // 1/L^2 singularity: radial pdf p(r) ∝ 1/r^2 truncated to [r_min, r_max].
+  // Inverse CDF: r = 1 / (1/r_min - U*(1/r_min - 1/r_max)).
+  // This biases density ∝ 1/L^2 toward the well, matching the Darcy
+  // Gaussian source's Jacobian weight q*Bo/(h*L^2) singularity.
+  const Real r_min = 1e-4; // ~1 ft / L (10000 ft)
+  const Real r_max = 0.25; // covers near-well region (~2500 ft)
+  const Real inv_r_min = 1.0 / r_min;
+  const Real inv_r_max = 1.0 / r_max;
+  const Real inv_range = inv_r_min - inv_r_max;
 
   Index n_uniform = static_cast<Index>((1.0 - cluster_ratio) * static_cast<Real>(n_interior));
   Index n_clustered = n_interior - n_uniform;
@@ -86,8 +96,21 @@ CollocationSampler::CollocationSet CollocationSampler::sample_with_well_refineme
   }
   for (const auto& w : wells) {
     for (Index j = 0; j < n_per_well && idx < n_interior; ++j, ++idx) {
-      Real xc = w.first + gauss(rng_);
-      Real yc = w.second + gauss(rng_);
+      Real xc, yc;
+      // 50% inverse-square radial, 50% Gaussian — combined gives both
+      // 1/r^2 singular density and smooth Gaussian coverage at sigma.
+      if ((j & 1) == 0) {
+        Real U = uni01(rng_);
+        // clamp U away from 1 to avoid r==r_max edge pile-up
+        if (U > 0.9999) U = 0.9999;
+        Real r = 1.0 / (inv_r_min - U * inv_range);
+        Real theta = 2.0 * 3.14159265358979323846 * uni01(rng_);
+        xc = w.first + r * std::cos(theta);
+        yc = w.second + r * std::sin(theta);
+      } else {
+        xc = w.first + gauss(rng_);
+        yc = w.second + gauss(rng_);
+      }
       xc = std::max(xmin, std::min(xmax, xc));
       yc = std::max(ymin, std::min(ymax, yc));
       interior.at(idx, 0) = xc;

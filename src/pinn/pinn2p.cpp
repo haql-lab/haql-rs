@@ -297,9 +297,12 @@ void TwoPhasePINNSolver::compute_peaceman_residuals(
 
   if (reservoir_.producer_well().control == WellControl::RATE) {
     // Peaceman eq: q_RB = WI_base * kro/(muo) * (p_dim - pwf)
+    // FIX: removed dp>0 guard that short-circuited to constant q when p<pwf,
+    // giving floor loss=1 (well=2) and zero gradient. Now always compute
+    // WI*dp so well term varies with p and provides gradient even when dp<0.
     Real WI_o = pm.WI_base * kro_val / muo_val;
     Real dp = p_dim - reservoir_.producer_well().p_wf;
-    r_oil_prod = (dp > 0.0) ? (q_RB_prod - WI_o * dp) : q_RB_prod;
+    r_oil_prod = q_RB_prod - WI_o * dp;
   } else {
     r_oil_prod = 0.0;
   }
@@ -400,6 +403,16 @@ void TwoPhasePINNSolver::train(
   std::vector<std::unique_ptr<TwoPhaseMLP>> workers;
   workers.reserve(static_cast<std::size_t>(nthreads));
   for (Index i = 0; i < nthreads; ++i) workers.push_back(model_->clone());
+
+  // Best-checkpoint tracking (avoid reporting noisy final epoch, esp. spike)
+  // Weighted total is EMA-adaptive and noisy; track also fixed-physical metric
+  Real best_total = std::numeric_limits<Real>::infinity(); // weighted (legacy)
+  Real best_physical = std::numeric_limits<Real>::infinity(); // fixed: oil+gas+2*bc (physical)
+  int best_epoch = -1;
+  int best_physical_epoch = -1;
+  std::unique_ptr<TwoPhaseMLP> best_model;
+  std::unique_ptr<TwoPhaseMLP> best_physical_model;
+  Real last_total = 0;
 
   struct EvalPt { Real x, y, t; Real grad_p, grad_s; };
 
@@ -948,8 +961,28 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     ema_well  = ema_decay * ema_well  + (1.0 - ema_decay) * loss_well;
     ema_bounds = ema_decay * ema_bounds + (1.0 - ema_decay) * loss_bounds;
 
+    last_total = total_loss;
+    // Track best checkpoints: weighted (legacy) and fixed-physical (oil+gas+bc)
+    // Fixed uses constant lambdas 1,1,2 so two equally accurate physical states
+    // don't get reordered by EMA weight shifts.
+    Real fixed_physical = loss_o + loss_g + 2.0 * loss_bc; // (a) fixed-weight
+    Real raw_oil_gas = loss_o + loss_g; // (b) raw
+    (void)raw_oil_gas;
+    if (total_loss < best_total) {
+      best_total = total_loss;
+      best_epoch = static_cast<int>(epoch);
+      best_model = model_->clone();
+      best_model->sync_raw_from(*model_);
+    }
+    if (fixed_physical < best_physical) {
+      best_physical = fixed_physical;
+      best_physical_epoch = static_cast<int>(epoch);
+      best_physical_model = model_->clone();
+      best_physical_model->sync_raw_from(*model_);
+    }
+
     if (epoch_cb_)
-      epoch_cb_(static_cast<int>(epoch), loss_o, loss_g, loss_bc, loss_ic, loss_bounds, total_loss);
+      epoch_cb_(static_cast<int>(epoch), loss_o, loss_g, loss_bc, loss_ic, loss_bounds, loss_well, loss_mass, loss_anchor, total_loss);
 
     // ── RAR: add high-residual points ────────────────────────────────
     if (rar_interval > 0 && epoch % rar_interval == 0 && epoch < n_epochs - 1) {
@@ -1076,6 +1109,31 @@ Index n_rar = static_cast<Index>(rar_points_.size());
                 << " (wo=" << w_o << " wic=" << w_ic
                 << " wwell=" << w_well << ")"
                 << std::endl;
+    }
+  }
+  // Restore best checkpoint for reporting — use fixed-physical (oil+gas+bc) not EMA-weighted total
+  // Weighted total can reorder equally accurate physical states due to w_* shifts; fixed is stable.
+  // We keep both for comparison logging, but report fixed-physical best.
+  auto* chosen_model = best_physical_model ? best_physical_model.get() : best_model.get();
+  int chosen_epoch = best_physical_model ? best_physical_epoch : best_epoch;
+  Real chosen_total = best_physical_model ? best_physical : best_total;
+  if (chosen_model && chosen_epoch >= 0) {
+    model_->sync_raw_from(*chosen_model);
+    model_->sync_weights();
+    if (nthreads > 1)
+      for (auto& wk : workers) wk->sync_raw_from(*model_);
+    if (verbose >= 0) {
+      std::cout << "[best] checkpoint epoch " << chosen_epoch << " fixed_physical=" << chosen_total
+                << " (weighted best ep " << best_epoch << " total=" << best_total
+                << " final ep " << (n_epochs-1) << " total=" << last_total << ")\n";
+    }
+  } else if (best_model && best_epoch >= 0) {
+    model_->sync_raw_from(*best_model);
+    model_->sync_weights();
+    if (nthreads > 1)
+      for (auto& wk : workers) wk->sync_raw_from(*model_);
+    if (verbose >= 0) {
+      std::cout << "[best] checkpoint epoch " << best_epoch << " total=" << best_total << " (final epoch " << (n_epochs-1) << " total=" << last_total << ")\n";
     }
   }
 }

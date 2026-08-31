@@ -36,6 +36,7 @@ int cmd_run(const ParsedArgs& args) {
 
   TwoPhasePINNSolver solver(
     {3, 64, 64, 64}, {64, 64, 1}, {64, 64, 1}, res, args.lr);
+  solver.set_seed(42); // explicit determinism: same what-if → same collocation → reproducible threshold
   solver.set_well_pde_collocation(static_cast<Index>(args.well_pde));
   solver.set_t_max(args.t_max);
   solver.set_adaptive_collocation(0.60, 0.030);
@@ -67,13 +68,17 @@ int cmd_run(const ParsedArgs& args) {
   term.phase_start("Training PINN");
   Index ne = static_cast<Index>(args.epochs);
 
-  struct { Real oil{}, gas{}, bc{}, ic{}, bounds{}, well{}, total{}; } last;
+  struct LossRec { Real oil{}, gas{}, bc{}, ic{}, bounds{}, well{}, mass{}, anchor{}, total{}; };
+  LossRec last{};
+  std::vector<LossRec> history;
+  history.reserve(static_cast<size_t>(ne));
   double train_start = term.elapsed_ms();
 
-    solver.set_epoch_callback(
-    [&](int ep, Real lo, Real lg, Real lbc, Real lic, Real lbnd, Real tot) {
-      (void)lic;
-      last = {lo, lg, lbc, lic, lbnd, 0.0, tot};
+  solver.set_epoch_callback(
+    [&](int ep, Real lo, Real lg, Real lbc, Real lic, Real lbnd, Real well, Real mass, Real anchor, Real tot) {
+      (void)ep;
+      last = {lo, lg, lbc, lic, lbnd, well, mass, anchor, tot};
+      history.push_back(last);
       term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot),
                     static_cast<double>(lg));
     });
@@ -93,6 +98,28 @@ int cmd_run(const ParsedArgs& args) {
 
   double train_time_s = (term.elapsed_ms() - train_start) / 1000.0;
   term.train_summary(args.epochs, train_time_s, static_cast<double>(last.total));
+  // Always emit per-epoch history as JSON for ledger / diagnostics,
+  // independent of --quiet / verbose. Engine parses this line.
+  // Includes full breakdown for spike diagnosis: well/mass/anchor.
+  {
+    std::cout << "__HAQL_HISTORY_JSON__ [";
+    std::cout << std::setprecision(15) << std::scientific;
+    for (size_t i = 0; i < history.size(); ++i) {
+      if (i) std::cout << ",";
+      std::cout << "{\"epoch\":" << (i+1)
+                << ",\"oil\":" << static_cast<double>(history[i].oil)
+                << ",\"gas\":" << static_cast<double>(history[i].gas)
+                << ",\"bc\":" << static_cast<double>(history[i].bc)
+                << ",\"ic\":" << static_cast<double>(history[i].ic)
+                << ",\"bounds\":" << static_cast<double>(history[i].bounds)
+                << ",\"well\":" << static_cast<double>(history[i].well)
+                << ",\"mass\":" << static_cast<double>(history[i].mass)
+                << ",\"anchor\":" << static_cast<double>(history[i].anchor)
+                << ",\"total\":" << static_cast<double>(history[i].total) << "}";
+    }
+    std::cout.unsetf(std::ios::floatfield);
+    std::cout << "]" << std::endl;
+  }
   term.phase_done();
 
   // ── Evaluate ────────────────────────────────────────────────────────

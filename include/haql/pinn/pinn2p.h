@@ -120,8 +120,17 @@ public:
     sg_prod_target_ = sg_prod;
   }
 
-  using EpochCallback = std::function<void(int, Real, Real, Real, Real, Real, Real)>;
+  // Extended callback includes well/mass/anchor breakdown for spike diagnosis.
+  // Signature: (epoch, oil, gas, bc, ic, bounds, well, mass, anchor, total)
+  using EpochCallback = std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real, Real)>;
   void set_epoch_callback(EpochCallback cb) noexcept { epoch_cb_ = std::move(cb); }
+  // Backward compat: 6-arg callback (oil,gas,bc,ic,bounds,total)
+  void set_epoch_callback(std::function<void(int, Real, Real, Real, Real, Real, Real)> cb) noexcept {
+    epoch_cb_ = [cb](int ep, Real o, Real g, Real bc, Real ic, Real bnd, Real well, Real mass, Real anchor, Real tot){
+      (void)well; (void)mass; (void)anchor;
+      cb(ep,o,g,bc,ic,bnd,tot);
+    };
+  }
 
   void set_lr_decay(Real decay_rate, Index decay_steps) noexcept {
     lr_decay_rate_ = decay_rate;
@@ -133,6 +142,8 @@ public:
     cosine_lr_min_ratio_ = lr_min_ratio;
   }
 
+  /// Set collocation RNG seed for reproducibility (same what-if → same collocation).
+  void set_seed(unsigned s) noexcept { sampler_ = CollocationSampler(s); }
   /// Cap training threads (OpenMP builds; <=0 = auto, max 8).
   void set_num_threads(Index n) noexcept { nthreads_env_ = n; }
 
