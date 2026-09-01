@@ -61,10 +61,15 @@ int main(int argc, char* argv[]) {
     if (!license_gate("predict")) return 77;
     return haql::cmd_predict(args);
   case haql::Command::CHAT:
-    if (!license_gate("chat")) return 77;
+    if (!license_gate("chat")) {
+      std::cerr << "Tip: run `haql-rs license add` to paste your HAQL1. key via chat, or `haql-rs license --hwid` to get HWID.\n";
+      return 77;
+    }
     return haql::cmd_chat();
   case haql::Command::STATUS:
     return haql::cmd_status(args);
+  case haql::Command::LICENSE:
+    return haql::cmd_license(args);
   default:
     haql::print_usage(argv[0], haql::Command::NONE);
     return 1;

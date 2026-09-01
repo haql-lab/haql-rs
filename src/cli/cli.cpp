@@ -25,6 +25,7 @@ ParsedArgs parse_args(int argc, char* argv[]) {
   else if (match(cmd_str, "predict")) args.cmd = Command::PREDICT;
   else if (match(cmd_str, "chat"))    args.cmd = Command::CHAT;
   else if (match(cmd_str, "status"))  args.cmd = Command::STATUS;
+  else if (match(cmd_str, "license")) args.cmd = Command::LICENSE;
   else if (match(cmd_str, "--help") || match(cmd_str, "-h")) {
     args.cmd = Command::NONE;
     args.help = true;
@@ -124,6 +125,9 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.tolerance = std::atof(argv[++i]);
     } else if (match(a, "--dim")) {
       args.dim = true;
+    } else if (args.cmd == Command::LICENSE) {
+      if (match(a, "--hwid")) args.license_hwid = true;
+      // else ignore subcommand status/add
     } else {
       std::cerr << "Unknown flag: " << a << "\n";
     }
@@ -133,6 +137,13 @@ ParsedArgs parse_args(int argc, char* argv[]) {
 }
 
 void print_usage(const char* prog, Command cmd) {
+  if (cmd == Command::LICENSE) {
+    std::cerr << "Usage: " << prog << " license [status|add]\n\n"
+              << "  license status   Show current license (HWID-bound, expiry)\n"
+              << "  license add      Chat to add/paste HAQL1. license key (saved to ~/.haql/license.key)\n"
+              << "  license --hwid   Show this machine HWID for ordering\n";
+    return;
+  }
   if (cmd == Command::CHAT) {
     std::cerr << "Usage: " << prog << " chat\n\n"
               << "Start an interactive AI reservoir engineering assistant.\n\n"
@@ -144,7 +155,8 @@ void print_usage(const char* prog, Command cmd) {
               << "Provider is auto-detected from the key prefix.\n\n"
               << "Commands in chat:\n"
               << "  /exit     Quit\n"
-              << "  /clear    Clear conversation\n";
+              << "  /clear    Clear conversation\n"
+              << "  /license  Add license key (HAQL1.)\n";
     return;
   }
 
@@ -154,7 +166,9 @@ void print_usage(const char* prog, Command cmd) {
             << "  run         Train and evaluate two-phase PINN\n"
             << "  validate    Run validation benchmarks\n"
             << "  predict     Train and predict at a single point\n"
-            << "  status      Show model status\n\n"
+            << "  status      Show model status\n"
+            << "  license     Manage HWID-bound license (status/add)\n"
+            << "  chat        AI assistant (with /license to add key)\n\n"
             << "Run options (short aliases in []):\n"
             << "  -e, --epochs <n>              Training epochs (default: 200)\n"
             << "  --lr <val>                    Learning rate (default: 0.001)\n"

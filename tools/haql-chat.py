@@ -334,6 +334,45 @@ def main():
             rule()
             continue
 
+        if user_input == "/license" or user_input.startswith("/license "):
+            haql_label()
+            # Show HWID and prompt for license
+            try:
+                hwid = subprocess.check_output([HAQL_BIN, "license", "--hwid"], text=True, timeout=5).strip()
+            except Exception:
+                import hashlib
+                hwid = "unknown"
+                try:
+                    mid = Path("/etc/machine-id").read_text().strip()[:16]
+                    hwid = mid
+                except Exception:
+                    pass
+            print(f"  {DW}HWID (this machine):{R} {hwid}")
+            print(f"  {DW}Send HWID to seller for HAQL1. key. Paste key below:{R}")
+            try:
+                key = input(f"  {P}HAQL1> {R}").strip()
+            except (EOFError, KeyboardInterrupt):
+                print(f"  {DW}cancelled{R}")
+                rule()
+                continue
+            if not key.startswith("HAQL1."):
+                print(f"  {Y}Invalid — must start with HAQL1.{R}")
+                rule()
+                continue
+            # Validate via haql-rs
+            try:
+                r = subprocess.run([HAQL_BIN, "license", "add"], input=key+"\n", capture_output=True, text=True, timeout=10)
+                print(f"  {r.stdout}{r.stderr}")
+            except Exception as e:
+                # Fallback save directly
+                lic_path = Path.home() / ".haql" / "license.key"
+                lic_path.parent.mkdir(parents=True, exist_ok=True)
+                lic_path.write_text(key.strip()+"\n")
+                lic_path.chmod(0o600)
+                print(f"  {G}Saved to {lic_path}{R}")
+            rule()
+            continue
+
         # Show user label
         user_label()
         print(f"  {user_input}")

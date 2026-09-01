@@ -27,6 +27,7 @@ set(HAQL_SOURCES
   cli/predict.cpp
   cli/validate.cpp
   cli/status.cpp
+  cli/license_cli.cpp
 )
 
 set(HAQL_HEADERS
