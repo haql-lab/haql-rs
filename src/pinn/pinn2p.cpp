@@ -433,6 +433,11 @@ void TwoPhasePINNSolver::train(
 
 Index n_rar = static_cast<Index>(rar_points_.size());
     Index n_well_pde_total = n_well_pde_ * 2;
+    // clamp well PDE points to interior budget (fast fix for -n 100 crash)
+    if (n_well_pde_total > n_interior) {
+      n_well_pde_total = (n_interior >= 2) ? (n_interior / 2) * 2 : 0;
+      if (n_well_pde_total < 0) n_well_pde_total = 0;
+    }
     Index n_sample = n_interior - n_well_pde_total;
     if (n_sample < 1) n_sample = 1;
     Index n_total_interior = n_sample + n_rar + n_well_pde_total;

@@ -14,7 +14,7 @@ ParsedArgs parse_args(int argc, char* argv[]) {
   ParsedArgs args;
 
   if (argc < 2) {
-    args.cmd = Command::CHAT;
+    args.cmd = Command::NONE;
     return args;
   }
 
@@ -30,13 +30,21 @@ ParsedArgs parse_args(int argc, char* argv[]) {
     args.cmd = Command::NONE;
     args.help = true;
     return args;
+  } else if (match(cmd_str, "--version") || match(cmd_str, "-v") || match(cmd_str, "version")) {
+    args.cmd = Command::STATUS;
+    return args;
+  } else if (match(cmd_str, "--hwid")) {
+    args.cmd = Command::LICENSE;
+    args.license_hwid = true;
+    return args;
   } else if (cmd_str[0] == '-') {
     // Bare flags with no command: treat as `run` and parse from argv[1]
     args.cmd = Command::RUN;
     flag_start = 1;
   } else {
-    // Default to chat on unrecognized command
-    args.cmd = Command::CHAT;
+    // Unknown command: show onboarding help
+    args.cmd = Command::NONE;
+    args.help = true;
     return args;
   }
 
@@ -64,6 +72,10 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.weight_well = std::atof(argv[++i]);
     } else if ((match(a, "--interior") || match(a, "-n") || match(a, "--n")) && i + 1 < argc) {
       args.interior = static_cast<int>(std::atol(argv[++i]));
+      if (args.interior < 300) {
+        std::cerr << "[haql] --interior " << args.interior << " too small, clamping to 300 (use >=500 recommended)\n";
+        args.interior = 300;
+      }
     } else if (match(a, "--boundary") && i + 1 < argc) {
       args.boundary = static_cast<int>(std::atol(argv[++i]));
     } else if (match(a, "--initial") && i + 1 < argc) {
@@ -161,13 +173,15 @@ void print_usage(const char* prog, Command cmd) {
   }
 
   std::cerr << "Usage: " << prog << " [command] [options]\n\n"
-            << "Default (no args): start AI reservoir engineering assistant\n\n"
+            << "Default (no args): welcome + Device ID + license activation (Claude Code-style)\n"
+            << "  Just run `" << prog << "` — shows banner, auto-detected HWID, and paste prompt\n\n"
             << "Commands:\n"
             << "  run         Train and evaluate two-phase PINN\n"
             << "  validate    Run validation benchmarks\n"
             << "  predict     Train and predict at a single point\n"
-            << "  status      Show model status\n"
-            << "  license     Manage HWID-bound license (status/add)\n"
+            << "  status      Show model status + license + HWID\n"
+            << "  license     Manage HWID-bound license (paste/verify)\n"
+            << "  license --hwid  Show Device ID only (for ordering)\n"
             << "  chat        AI assistant (with /license to add key)\n\n"
             << "Run options (short aliases in []):\n"
             << "  -e, --epochs <n>              Training epochs (default: 200)\n"
