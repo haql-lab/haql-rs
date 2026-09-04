@@ -304,6 +304,14 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.tolerance=v;
     } else if (match(a, "--dim")) {
       args.dim = true;
+    } else if (match(a, "--freeze-idw-after") && i + 1 < argc) {
+      int v=args.freeze_idw_after;
+      if(!parse_int_checked(argv[++i], v, 0, 100000, "--freeze-idw-after")) { args.parse_error=true; args.help=true; return args; }
+      args.freeze_idw_after=v;
+    } else if (match(a, "--halve-lr-after") && i + 1 < argc) {
+      int v=args.halve_lr_after;
+      if(!parse_int_checked(argv[++i], v, 0, 100000, "--halve-lr-after")) { args.parse_error=true; args.help=true; return args; }
+      args.halve_lr_after=v;
     } else if (args.cmd == Command::LICENSE) {
       if (match(a, "--hwid")) args.license_hwid = true;
     } else {
@@ -383,7 +391,9 @@ void print_usage(const char* prog, Command cmd) {
               << "  --y-prod <v>        Producer y (default: 0.95)\n"
               << "  --rar-interval <n>  RAR adaptive sampling frequency (default: 0=off)\n"
               << "  --grad-clip <v>     Gradient clipping threshold (default: 0=off)\n"
-              << "  --no-cosine-decay   Disable cosine LR decay (enabled by default)\n\n"
+              << "  --no-cosine-decay   Disable cosine LR decay (enabled by default)\n"
+              << "  --freeze-idw-after <n> Freeze IDW/well pinning after epoch n (debug)\n"
+              << "  --halve-lr-after <n> Halve LR after epoch n (debug)\n\n"
             << "Examples:\n"
             << "  " << prog << " run -e 50 -n 800 -k 215 --phi 0.24\n"
             << "  " << prog << " run --perm 100 --phi 0.3 --pi 5000 --inj 8000 --prod 15000\n"

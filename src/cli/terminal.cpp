@@ -325,7 +325,12 @@ void Terminal::epoch_line(int ep, int total, double loss, double dt_ms) {
 
 // ── Train summary ─────────────────────────────────────────────────────────
 void Terminal::train_summary(int epochs, double total_time_s, double final_loss) {
-  if (quiet_) return;
+  // Back-compat: headline = final (old behaviour) — delegate to best/final overload
+  train_summary(epochs, total_time_s, final_loss, epochs - 1, final_loss);
+}
+void Terminal::train_summary(int epochs, double total_time_s, double best_loss, int best_epoch, double final_loss) {
+  // Always show — headline is best checkpoint (what-if fix), final shown separately
+  // (previously suppressed when --quiet, which hid the mismatch the user reported)
 
   std::cout << "\n"
             << BOLD << "  ┌─────────────────────────────────────────────────────┐\n" << RESET
@@ -340,7 +345,11 @@ void Terminal::train_summary(int epochs, double total_time_s, double final_loss)
 
   row("Epochs", std::to_string(epochs));
   row("Total time", format_time(total_time_s), MAGENTA);
-  row("Final loss", std::to_string(final_loss).substr(0, 8), YELLOW);
+  // Headline is best checkpoint (what-if fix), final epoch shown separately to avoid conflation
+  std::string best_str = std::to_string(best_loss).substr(0, 8) + "  (epoch " + std::to_string(best_epoch + 1) + ", best)";
+  row("Best loss", best_str, GREEN);
+  std::string final_str = std::to_string(final_loss).substr(0, 8) + "  (epoch " + std::to_string(epochs) + ", final)";
+  row("Final epoch loss", final_str, YELLOW);
   double ms_per = (total_time_s * 1000.0) / epochs;
   row("Speed", format_ms(ms_per) + "/epoch", DIM);
 

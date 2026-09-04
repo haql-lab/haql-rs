@@ -114,18 +114,40 @@ int cmd_run(const ParsedArgs& args) {
   Index ne = static_cast<Index>(args.epochs);
 
   struct LossRec { Real oil{}, gas{}, bc{}, ic{}, bounds{}, well{}, mass{}, anchor{}, total{}; };
+  struct WeightRec { Real w_o{}, w_g{}, w_bc{}, w_ic{}, w_bounds{}, w_well{}, w_mass{}, w_anchor{}; };
   LossRec last{};
+  WeightRec last_w{};
   std::vector<LossRec> history;
+  std::vector<WeightRec> whistory;
   history.reserve(static_cast<size_t>(ne));
+  whistory.reserve(static_cast<size_t>(ne));
   double train_start = term.elapsed_ms();
 
   solver.set_epoch_callback(
     [&](int ep, Real lo, Real lg, Real lbc, Real lic, Real lbnd, Real well, Real mass, Real anchor, Real tot) {
-      (void)ep;
       last = {lo, lg, lbc, lic, lbnd, well, mass, anchor, tot};
       history.push_back(last);
       term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot),
                     static_cast<double>(lg));
+      // Debug experiments: freeze IDW / halve LR after N
+      if (args.freeze_idw_after >= 0 && ep == args.freeze_idw_after) {
+        std::cerr << "__HAQL_EXPERIMENT__ freeze_idw_after=" << args.freeze_idw_after << " disabling IDW at epoch " << ep << "\n";
+        solver.set_idw_enabled(false);
+        solver.set_mass_conservation(0.0);
+        solver.set_well_weight(0.0, 0.05);
+      }
+      if (args.halve_lr_after >= 0 && ep == args.halve_lr_after) {
+        Real old_lr = solver.get_lr();
+        Real new_lr = old_lr * 0.5;
+        std::cerr << "__HAQL_EXPERIMENT__ halve_lr_after=" << args.halve_lr_after << " halving LR " << old_lr << " -> " << new_lr << " at epoch " << ep << "\n";
+        solver.set_lr(new_lr);
+      }
+    });
+  solver.set_weight_callback(
+    [&](int ep, Real w_o, Real w_g, Real w_bc, Real w_ic, Real w_bounds, Real w_well, Real w_mass, Real w_anchor) {
+      (void)ep;
+      last_w = {w_o, w_g, w_bc, w_ic, w_bounds, w_well, w_mass, w_anchor};
+      whistory.push_back(last_w);
     });
 
   std::cout << "\n";
@@ -142,7 +164,21 @@ int cmd_run(const ParsedArgs& args) {
     static_cast<Real>(args.grad_clip));
 
   double train_time_s = (term.elapsed_ms() - train_start) / 1000.0;
-  term.train_summary(args.epochs, train_time_s, static_cast<double>(last.total));
+  // Headline should be best checkpoint (what-if fix), not raw last epoch — label final separately
+  double best_loss = static_cast<double>(last.total);
+  int best_epoch = args.epochs - 1;
+  if (!history.empty()) {
+    best_loss = static_cast<double>(history[0].total);
+    best_epoch = 0;
+    for (size_t i = 1; i < history.size(); ++i) {
+      double tot = static_cast<double>(history[i].total);
+      if (tot < best_loss) {
+        best_loss = tot;
+        best_epoch = static_cast<int>(i);
+      }
+    }
+  }
+  term.train_summary(args.epochs, train_time_s, best_loss, best_epoch, static_cast<double>(last.total));
   // Always emit per-epoch history as JSON for ledger / diagnostics,
   // independent of --quiet / verbose. Engine parses this line.
   // Includes full breakdown for spike diagnosis: well/mass/anchor.
@@ -161,6 +197,25 @@ int cmd_run(const ParsedArgs& args) {
                 << ",\"mass\":" << static_cast<double>(history[i].mass)
                 << ",\"anchor\":" << static_cast<double>(history[i].anchor)
                 << ",\"total\":" << static_cast<double>(history[i].total) << "}";
+    }
+    std::cout.unsetf(std::ios::floatfield);
+    std::cout << "]" << std::endl;
+  }
+  // Emit per-epoch effective weights (EMA-adaptive) for deprioritization analysis
+  {
+    std::cout << "__HAQL_WEIGHTS_JSON__ [";
+    std::cout << std::setprecision(8) << std::scientific;
+    for (size_t i = 0; i < whistory.size(); ++i) {
+      if (i) std::cout << ",";
+      std::cout << "{\"epoch\":" << (i+1)
+                << ",\"w_o\":" << static_cast<double>(whistory[i].w_o)
+                << ",\"w_g\":" << static_cast<double>(whistory[i].w_g)
+                << ",\"w_bc\":" << static_cast<double>(whistory[i].w_bc)
+                << ",\"w_ic\":" << static_cast<double>(whistory[i].w_ic)
+                << ",\"w_bounds\":" << static_cast<double>(whistory[i].w_bounds)
+                << ",\"w_well\":" << static_cast<double>(whistory[i].w_well)
+                << ",\"w_mass\":" << static_cast<double>(whistory[i].w_mass)
+                << ",\"w_anchor\":" << static_cast<double>(whistory[i].w_anchor) << "}";
     }
     std::cout.unsetf(std::ios::floatfield);
     std::cout << "]" << std::endl;

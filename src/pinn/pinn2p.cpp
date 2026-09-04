@@ -508,6 +508,8 @@ Index n_rar = static_cast<Index>(rar_points_.size());
       if (std::abs(gp) > 1e-15 || std::abs(gs) > 1e-15)
         evals.push_back({x, y, t, gp, gs});
     };
+    // Per-term gradient norm accumulators (for first 5 epochs diagnostics)
+    Real gnorm_o = 0, gnorm_g = 0, gnorm_bc = 0, gnorm_ic = 0, gnorm_bounds = 0, gnorm_well = 0, gnorm_mass = 0, gnorm_anchor = 0;
 
     auto nn_fn = [this](Real xp, Real yp, Real tp) {
       return model_->forward_raw(xp, yp, tp);
@@ -577,10 +579,16 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         r_op2 *= norm_o; r_gp2 *= norm_g; r_oi2 *= norm_o; r_gi2 *= norm_g;
         Real dr_well_ds_inj = ((r_op2*r_op2+r_gp2*r_gp2+r_oi2*r_oi2+r_gi2*r_gi2) - loss_well) / pd;
 
-        add_grad(reservoir_.producer_well().x, reservoir_.producer_well().y, t_mid,
-                 w_well * dr_well_dp_prod, w_well * dr_well_ds_prod);
-        add_grad(reservoir_.injector_well().x, reservoir_.injector_well().y, t_mid,
-                 w_well * dr_well_dp_inj, w_well * dr_well_ds_inj);
+        {
+          Real gp = w_well * dr_well_dp_prod, gs = w_well * dr_well_ds_prod;
+          add_grad(reservoir_.producer_well().x, reservoir_.producer_well().y, t_mid, gp, gs);
+          gnorm_well += gp*gp + gs*gs;
+        }
+        {
+          Real gp = w_well * dr_well_dp_inj, gs = w_well * dr_well_ds_inj;
+          add_grad(reservoir_.injector_well().x, reservoir_.injector_well().y, t_mid, gp, gs);
+          gnorm_well += gp*gp + gs*gs;
+        }
       }
     }
 
@@ -589,6 +597,7 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     // Each worker uses its own weight mirror; results merge afterwards.
     auto pde_range = [&](Index i0, Index i1, TwoPhaseMLP& net,
                          Real& lo, Real& lg, Real& wsum,
+                         Real& gnorm_o_ref, Real& gnorm_g_ref,
                          std::vector<EvalPt>& ev) {
       auto nnf = [&](Real a, Real b, Real c) {
         return net.forward_raw(a, b, c);
@@ -670,8 +679,14 @@ Index n_rar = static_cast<Index>(rar_points_.size());
           Real dr_o_ds = (r_o_s - r_o) / perturb_delta;
           Real dr_g_ds = (r_g_s - r_g) / perturb_delta;
 
-          Real gp = 2.0 * w * (w_o * r_o * dr_o_dp + w_g * r_g * dr_g_dp);
-          Real gs = 2.0 * w * (w_o * r_o * dr_o_ds + w_g * r_g * dr_g_ds);
+          Real gp_o = 2.0 * w * w_o * r_o * dr_o_dp;
+          Real gp_g = 2.0 * w * w_g * r_g * dr_g_dp;
+          Real gs_o = 2.0 * w * w_o * r_o * dr_o_ds;
+          Real gs_g = 2.0 * w * w_g * r_g * dr_g_ds;
+          Real gp = gp_o + gp_g;
+          Real gs = gs_o + gs_g;
+          gnorm_o_ref += gp_o*gp_o + gs_o*gs_o;
+          gnorm_g_ref += gp_g*gp_g + gs_g*gs_g;
           push_grad(stencil[si].x, stencil[si].y, stencil[si].t,
                     gp * dcdp[si], gs * dcds[si]);
         }
@@ -683,6 +698,8 @@ Index n_rar = static_cast<Index>(rar_points_.size());
       std::vector<Real> tlo(static_cast<std::size_t>(nthreads), 0.0);
       std::vector<Real> tlg(static_cast<std::size_t>(nthreads), 0.0);
       std::vector<Real> tws(static_cast<std::size_t>(nthreads), 0.0);
+      std::vector<Real> tgnorm_o(static_cast<std::size_t>(nthreads), 0.0);
+      std::vector<Real> tgnorm_g(static_cast<std::size_t>(nthreads), 0.0);
       Index per = (n_total_interior + nthreads - 1) / nthreads;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(static_cast<int>(nthreads))
@@ -699,12 +716,16 @@ Index n_rar = static_cast<Index>(rar_points_.size());
                     tlo[static_cast<std::size_t>(tid)],
                     tlg[static_cast<std::size_t>(tid)],
                     tws[static_cast<std::size_t>(tid)],
+                    tgnorm_o[static_cast<std::size_t>(tid)],
+                    tgnorm_g[static_cast<std::size_t>(tid)],
                     tev[static_cast<std::size_t>(tid)]);
       }
       for (Index t = 0; t < nthreads; ++t) {
         loss_o += tlo[static_cast<std::size_t>(t)];
         loss_g += tlg[static_cast<std::size_t>(t)];
         total_weight_sum += tws[static_cast<std::size_t>(t)];
+        gnorm_o += tgnorm_o[static_cast<std::size_t>(t)];
+        gnorm_g += tgnorm_g[static_cast<std::size_t>(t)];
         evals.insert(evals.end(), tev[static_cast<std::size_t>(t)].begin(),
                      tev[static_cast<std::size_t>(t)].end());
       }
@@ -714,6 +735,8 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     Real inv_nw = total_weight_sum > 0.0 ? 1.0 / total_weight_sum : 1.0;
     loss_o *= inv_nw;
     loss_g *= inv_nw;
+    gnorm_o *= inv_nw * inv_nw;
+    gnorm_g *= inv_nw * inv_nw;
     for (auto& ep : evals) {
       ep.grad_p *= inv_nw;
       ep.grad_s *= inv_nw;
@@ -748,7 +771,11 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         if (use_idw_constraint_)
           cd *= constrain_p(x, y, ph).second;
       }
-      add_grad(x, y, t, w_bc * dL2 * cd, 0.0);
+      {
+        Real gp = w_bc * dL2 * cd;
+        add_grad(x, y, t, gp, 0.0);
+        gnorm_bc += gp * gp;
+      }
     }
 
     // ── Initial condition loss ───────────────────────────────────────
@@ -778,7 +805,11 @@ Index n_rar = static_cast<Index>(rar_points_.size());
 
         Real dLp = (2.0 * inv_ni) * r_icp * dcdp_ic;
         Real dLs = (2.0 * inv_ni) * r_ics * dcds_ic;
-        add_grad(x, y, 0.0, w_ic * dLp, w_ic * dLs);
+        {
+          Real gp = w_ic * dLp, gs = w_ic * dLs;
+          add_grad(x, y, 0.0, gp, gs);
+          gnorm_ic += gp*gp + gs*gs;
+        }
       }
     }
 
@@ -809,7 +840,11 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         Real r_anchor = p_raw - 1.0;  // p_init = 1.0 (dimensionless)
         loss_anchor += r_anchor * r_anchor;
         Real dL = 2.0 * r_anchor * inv_na;
-        add_grad(x, y, t_anchor, lambda_anchor * dL * cd, 0.0);
+        {
+          Real gp = lambda_anchor * dL * cd;
+          add_grad(x, y, t_anchor, gp, 0.0);
+          gnorm_anchor += gp*gp;
+        }
       }
     }
 
@@ -840,16 +875,22 @@ Index n_rar = static_cast<Index>(rar_points_.size());
           if (pp < pw_min) {
             Real r = pp - pw_min;
             loss_bounds += r * r;
-            add_grad(w.first, w.second, tw, w_bounds * 2.0 * r * inv_nbnd * dcdp, 0.0);
+            Real gp = w_bounds * 2.0 * r * inv_nbnd * dcdp;
+            add_grad(w.first, w.second, tw, gp, 0.0);
+            gnorm_bounds += gp*gp;
           }
           if (sp < 0.0) {
             loss_bounds += sp * sp;
-            add_grad(w.first, w.second, tw, 0.0, w_bounds * 2.0 * sp * inv_nbnd * dcds);
+            Real gs = w_bounds * 2.0 * sp * inv_nbnd * dcds;
+            add_grad(w.first, w.second, tw, 0.0, gs);
+            gnorm_bounds += gs*gs;
           }
           if (sp > Sg_max) {
             Real r = sp - Sg_max;
             loss_bounds += r * r;
-            add_grad(w.first, w.second, tw, 0.0, w_bounds * 2.0 * r * inv_nbnd * dcds);
+            Real gs = w_bounds * 2.0 * r * inv_nbnd * dcds;
+            add_grad(w.first, w.second, tw, 0.0, gs);
+            gnorm_bounds += gs*gs;
           }
         }
       }
@@ -984,9 +1025,12 @@ Index n_rar = static_cast<Index>(rar_points_.size());
 
         Real gp = inv_N * (dL_o_dr * dm_o_dp + dL_g_dr * dm_g_dp);
         Real gs = inv_N * (dL_o_dr * dm_o_ds + dL_g_dr * dm_g_ds);
-        add_grad(pt.x, pt.y, pt.t,
-                 lambda_mass_conservation_ * gp * pt.dcdp,
-                 lambda_mass_conservation_ * gs * pt.dcds);
+        {
+          Real gpm = lambda_mass_conservation_ * gp * pt.dcdp;
+          Real gsm = lambda_mass_conservation_ * gs * pt.dcds;
+          add_grad(pt.x, pt.y, pt.t, gpm, gsm);
+          gnorm_mass += gpm*gpm + gsm*gsm;
+        }
       }
     }
 
@@ -1029,6 +1073,34 @@ Index n_rar = static_cast<Index>(rar_points_.size());
 
     if (epoch_cb_)
       epoch_cb_(static_cast<int>(epoch), loss_o, loss_g, loss_bc, loss_ic, loss_bounds, loss_well, loss_mass, loss_anchor, total_loss);
+    // ── Log effective per-term adaptive weights (EMA) every epoch ───────
+    // w_mass and w_anchor are fixed (not EMA), others are lambda * (1/ema)
+    if (weight_cb_) weight_cb_(static_cast<int>(epoch), w_o, w_g, w_bc, w_ic, w_bounds, w_well, lambda_mass_conservation_, lambda_anchor);
+    {
+      // Human-readable + JSON for analysis: print weight vs raw loss to diagnose BC deprioritization
+      std::cerr << "__HAQL_WEIGHTS__ {\"epoch\":" << epoch
+                << ",\"w_o\":" << w_o << ",\"w_g\":" << w_g << ",\"w_bc\":" << w_bc
+                << ",\"w_ic\":" << w_ic << ",\"w_bounds\":" << w_bounds << ",\"w_well\":" << w_well
+                << ",\"w_mass\":" << lambda_mass_conservation_ << ",\"w_anchor\":" << lambda_anchor
+                << ",\"ema_o\":" << ema_o << ",\"ema_g\":" << ema_g << ",\"ema_bc\":" << ema_bc
+                << ",\"ema_ic\":" << ema_ic << ",\"loss_o\":" << loss_o << ",\"loss_g\":" << loss_g
+                << ",\"loss_bc\":" << loss_bc << ",\"loss_ic\":" << loss_ic << ",\"total\":" << total_loss << "}\n";
+    }
+    // ── Log per-term gradient norms for first 5 epochs (diagnose detached oil/gas) ─
+    if (epoch < 5) {
+      auto gnorm = [&](Real g2){ return std::sqrt(g2 + 1e-30); };
+      std::cerr << "__HAQL_GRADNORM__ {\"epoch\":" << epoch
+                << ",\"gnorm_o\":" << gnorm(gnorm_o)
+                << ",\"gnorm_g\":" << gnorm(gnorm_g)
+                << ",\"gnorm_bc\":" << gnorm(gnorm_bc)
+                << ",\"gnorm_ic\":" << gnorm(gnorm_ic)
+                << ",\"gnorm_bounds\":" << gnorm(gnorm_bounds)
+                << ",\"gnorm_well\":" << gnorm(gnorm_well)
+                << ",\"gnorm_mass\":" << gnorm(gnorm_mass)
+                << ",\"gnorm_anchor\":" << gnorm(gnorm_anchor)
+                << ",\"gnorm_total\":" << gnorm(gnorm_o+gnorm_g+gnorm_bc+gnorm_ic+gnorm_bounds+gnorm_well+gnorm_mass+gnorm_anchor)
+                << "}\n";
+    }
 
     // ── RAR: add high-residual points ────────────────────────────────
     if (rar_interval > 0 && epoch % rar_interval == 0 && epoch < n_epochs - 1) {

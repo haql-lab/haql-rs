@@ -132,6 +132,9 @@ public:
       cb(ep,o,g,bc,ic,bnd,tot);
     };
   }
+  // Weight callback: effective per-term weights (w_o,w_g,w_bc,w_ic,w_bounds,w_well,w_mass,w_anchor) per epoch
+  using WeightCallback = std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real)>;
+  void set_weight_callback(WeightCallback cb) noexcept { weight_cb_ = std::move(cb); }
 
   void set_lr_decay(Real decay_rate, Index decay_steps) noexcept {
     lr_decay_rate_ = decay_rate;
@@ -142,6 +145,11 @@ public:
     cosine_decay_ = true;
     cosine_lr_min_ratio_ = lr_min_ratio;
   }
+  void set_lr(Real lr) noexcept {
+    base_lr_ = lr;
+    if (optimizer_) optimizer_->set_lr(lr);
+  }
+  Real get_lr() const noexcept { return base_lr_; }
 
   /// Set collocation RNG seed for reproducibility (same what-if → same collocation).
   void set_seed(unsigned s) noexcept { sampler_ = CollocationSampler(s); }
@@ -183,6 +191,7 @@ private:
   Real sg_prod_target_{0.086};
 
   EpochCallback epoch_cb_;
+  WeightCallback weight_cb_;
 
   Real lr_decay_rate_{1.0};
   Index lr_decay_steps_{0};

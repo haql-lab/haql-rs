@@ -49,6 +49,8 @@ struct ParsedArgs {
   int rar_interval{0};
   double grad_clip{0.0};
   bool cosine_decay{true};
+  int freeze_idw_after{-1};
+  int halve_lr_after{-1};
 
   // Predict flags
   double x{0.5};

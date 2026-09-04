@@ -53,6 +53,7 @@ public:
   void progress(int current, int total, double total_loss, double gas_loss);
   void epoch_line(int ep, int total, double loss, double dt_ms);
   void train_summary(int epochs, double total_time_s, double final_loss);
+  void train_summary(int epochs, double total_time_s, double best_loss, int best_epoch, double final_loss);
 
   // ── Results ─────────────────────────────────────────────────────────
   void results_table(const PINNResults& r, const FDMTargets& fdm);
