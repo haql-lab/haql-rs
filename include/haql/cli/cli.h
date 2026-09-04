@@ -51,6 +51,10 @@ struct ParsedArgs {
   bool cosine_decay{true};
   int freeze_idw_after{-1};
   int halve_lr_after{-1};
+  std::string history_out;
+  bool json{false};
+  bool verbose{false};
+  bool emit_history{false};
 
   // Predict flags
   double x{0.5};

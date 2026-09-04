@@ -312,6 +312,19 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       int v=args.halve_lr_after;
       if(!parse_int_checked(argv[++i], v, 0, 100000, "--halve-lr-after")) { args.parse_error=true; args.help=true; return args; }
       args.halve_lr_after=v;
+    } else if ((match(a, "--history-out") || match(a, "--history_out")) && i + 1 < argc) {
+      const char* val = argv[++i];
+      std::string s(val);
+      if(!validate_path(s, false, "--history-out")) { args.parse_error=true; args.help=true; return args; }
+      args.history_out = s;
+    } else if (match(a, "--json")) {
+      args.json = true;
+      args.emit_history = true;
+    } else if (match(a, "--verbose")) {
+      args.verbose = true;
+      args.emit_history = true;
+    } else if (match(a, "--emit-history") || match(a, "--emit_history")) {
+      args.emit_history = true;
     } else if (args.cmd == Command::LICENSE) {
       if (match(a, "--hwid")) args.license_hwid = true;
     } else {
@@ -393,7 +406,11 @@ void print_usage(const char* prog, Command cmd) {
               << "  --grad-clip <v>     Gradient clipping threshold (default: 0=off)\n"
               << "  --no-cosine-decay   Disable cosine LR decay (enabled by default)\n"
               << "  --freeze-idw-after <n> Freeze IDW/well pinning after epoch n (debug)\n"
-              << "  --halve-lr-after <n> Halve LR after epoch n (debug)\n\n"
+              << "  --halve-lr-after <n> Halve LR after epoch n (debug)\n"
+              << "  --history-out <path> Write per-epoch JSON history to file (default ~/.haql/history/<run_id>.json + /tmp/haql-last-run.json)\n"
+              << "  --emit-history      Dump history JSON to stdout (opt-in, default off)\n"
+              << "  --json              Alias for --emit-history\n"
+              << "  --verbose           Alias for --emit-history\n\n"
             << "Examples:\n"
             << "  " << prog << " run -e 50 -n 800 -k 215 --phi 0.24\n"
             << "  " << prog << " run --perm 100 --phi 0.3 --pi 5000 --inj 8000 --prod 15000\n"

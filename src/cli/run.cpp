@@ -4,9 +4,18 @@
 #include "haql/io/csv.h"
 #include "haql/pinn/pinn2p.h"
 #include "haql/pinn/twophase.h"
+#include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
+#if !defined(_WIN32)
+#include <unistd.h>
+#else
+#include <windows.h>
+#endif
 
 namespace haql {
 
@@ -179,46 +188,106 @@ int cmd_run(const ParsedArgs& args) {
     }
   }
   term.train_summary(args.epochs, train_time_s, best_loss, best_epoch, static_cast<double>(last.total));
-  // Always emit per-epoch history as JSON for ledger / diagnostics,
-  // independent of --quiet / verbose. Engine parses this line.
-  // Includes full breakdown for spike diagnosis: well/mass/anchor.
+  // Persist per-epoch history as JSON to file; stdout dump is now opt-in via --emit-history (default off)
+  // Default: ~/.haql/history/<run_id>.json + /tmp/haql-last-run.json (for quick tail)
+  // If --history-out is given, use that path; if --emit-history/--json/--verbose, also echo to stdout
   {
-    std::cout << "__HAQL_HISTORY_JSON__ [";
-    std::cout << std::setprecision(15) << std::scientific;
+    // Build JSON strings (history + weights) in memory
+    std::ostringstream hist_os;
+    hist_os << std::setprecision(15) << std::scientific << "[";
     for (size_t i = 0; i < history.size(); ++i) {
-      if (i) std::cout << ",";
-      std::cout << "{\"epoch\":" << (i+1)
-                << ",\"oil\":" << static_cast<double>(history[i].oil)
-                << ",\"gas\":" << static_cast<double>(history[i].gas)
-                << ",\"bc\":" << static_cast<double>(history[i].bc)
-                << ",\"ic\":" << static_cast<double>(history[i].ic)
-                << ",\"bounds\":" << static_cast<double>(history[i].bounds)
-                << ",\"well\":" << static_cast<double>(history[i].well)
-                << ",\"mass\":" << static_cast<double>(history[i].mass)
-                << ",\"anchor\":" << static_cast<double>(history[i].anchor)
-                << ",\"total\":" << static_cast<double>(history[i].total) << "}";
+      if (i) hist_os << ",";
+      hist_os << "{\"epoch\":" << (i+1)
+              << ",\"oil\":" << static_cast<double>(history[i].oil)
+              << ",\"gas\":" << static_cast<double>(history[i].gas)
+              << ",\"bc\":" << static_cast<double>(history[i].bc)
+              << ",\"ic\":" << static_cast<double>(history[i].ic)
+              << ",\"bounds\":" << static_cast<double>(history[i].bounds)
+              << ",\"well\":" << static_cast<double>(history[i].well)
+              << ",\"mass\":" << static_cast<double>(history[i].mass)
+              << ",\"anchor\":" << static_cast<double>(history[i].anchor)
+              << ",\"total\":" << static_cast<double>(history[i].total) << "}";
     }
-    std::cout.unsetf(std::ios::floatfield);
-    std::cout << "]" << std::endl;
-  }
-  // Emit per-epoch effective weights (EMA-adaptive) for deprioritization analysis
-  {
-    std::cout << "__HAQL_WEIGHTS_JSON__ [";
-    std::cout << std::setprecision(8) << std::scientific;
+    hist_os << "]";
+    std::string hist_json = hist_os.str();
+
+    std::ostringstream w_os;
+    w_os << std::setprecision(8) << std::scientific << "[";
     for (size_t i = 0; i < whistory.size(); ++i) {
-      if (i) std::cout << ",";
-      std::cout << "{\"epoch\":" << (i+1)
-                << ",\"w_o\":" << static_cast<double>(whistory[i].w_o)
-                << ",\"w_g\":" << static_cast<double>(whistory[i].w_g)
-                << ",\"w_bc\":" << static_cast<double>(whistory[i].w_bc)
-                << ",\"w_ic\":" << static_cast<double>(whistory[i].w_ic)
-                << ",\"w_bounds\":" << static_cast<double>(whistory[i].w_bounds)
-                << ",\"w_well\":" << static_cast<double>(whistory[i].w_well)
-                << ",\"w_mass\":" << static_cast<double>(whistory[i].w_mass)
-                << ",\"w_anchor\":" << static_cast<double>(whistory[i].w_anchor) << "}";
+      if (i) w_os << ",";
+      w_os << "{\"epoch\":" << (i+1)
+           << ",\"w_o\":" << static_cast<double>(whistory[i].w_o)
+           << ",\"w_g\":" << static_cast<double>(whistory[i].w_g)
+           << ",\"w_bc\":" << static_cast<double>(whistory[i].w_bc)
+           << ",\"w_ic\":" << static_cast<double>(whistory[i].w_ic)
+           << ",\"w_bounds\":" << static_cast<double>(whistory[i].w_bounds)
+           << ",\"w_well\":" << static_cast<double>(whistory[i].w_well)
+           << ",\"w_mass\":" << static_cast<double>(whistory[i].w_mass)
+           << ",\"w_anchor\":" << static_cast<double>(whistory[i].w_anchor) << "}";
     }
-    std::cout.unsetf(std::ios::floatfield);
-    std::cout << "]" << std::endl;
+    w_os << "]";
+    std::string weights_json = w_os.str();
+
+    // Determine output path
+    std::string out_path = args.history_out;
+    if (out_path.empty()) {
+      const char* home = std::getenv("HOME");
+      std::string base = home ? std::string(home) + "/.haql/history" : "history";
+      // run_id: YYYYMMDD-HHMMSS-<pid>
+      auto now = std::chrono::system_clock::now();
+      std::time_t t = std::chrono::system_clock::to_time_t(now);
+      std::tm tm{};
+#if defined(_WIN32)
+      localtime_s(&tm, &t);
+      int pid = static_cast<int>(GetCurrentProcessId());
+#else
+      localtime_r(&t, &tm);
+      int pid = static_cast<int>(getpid());
+#endif
+      char buf[32];
+      std::snprintf(buf, sizeof(buf), "%04d%02d%02d-%02d%02d%02d-%d",
+                    tm.tm_year+1900, tm.tm_mon+1, tm.tm_mday,
+                    tm.tm_hour, tm.tm_min, tm.tm_sec, pid);
+      out_path = base + "/" + buf + ".json";
+    }
+    try {
+      std::filesystem::path p(out_path);
+      if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
+      std::ofstream f(out_path, std::ios::trunc);
+      if (!f) throw std::runtime_error("cannot open " + out_path);
+      f << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << "}\n";
+      f.close();
+      if (!args.quiet) std::cout << "[haql] history written to " << out_path << "\n";
+      else std::cerr << "[haql] history written to " << out_path << "\n";
+      // Always also mirror to /tmp/haql-last-run.json for quick opt-in-off access
+      try {
+        std::filesystem::path last_run("/tmp/haql-last-run.json");
+        std::ofstream lf(last_run, std::ios::trunc);
+        if (lf) {
+          lf << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << "}\n";
+          lf.close();
+        }
+        // Also mirror to run's output dir if --output was given (e.g. field.csv -> field.history.json)
+        if (!args.output.empty()) {
+          std::filesystem::path outp(args.output);
+          std::filesystem::path hist_in_output = outp.parent_path() / (outp.stem().string() + ".history.json");
+          if (hist_in_output != p) {
+            std::ofstream of2(hist_in_output, std::ios::trunc);
+            if (of2) {
+              of2 << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << "}\n";
+              of2.close();
+            }
+          }
+        }
+      } catch (...) {}
+    } catch (const std::exception& e) {
+      std::cerr << "[haql] failed to write history to " << out_path << ": " << e.what() << "\n";
+    }
+    // Opt-in stdout dump (default off) — use --emit-history / --json / --verbose
+    if (args.emit_history) {
+      std::cout << "__HAQL_HISTORY_JSON__ " << hist_json << "\n";
+      std::cout << "__HAQL_WEIGHTS_JSON__ " << weights_json << "\n";
+    }
   }
   term.phase_done();
 
