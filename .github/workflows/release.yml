@@ -18,24 +18,26 @@ jobs:
     name: build ${{ matrix.os }}-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: linux
             arch: x86_64
             runner: ubuntu-latest
             asset: haql-rs-linux-x86_64
-          - os: linux
-            arch: arm64
-            runner: ubuntu-24.04-arm
-            asset: haql-rs-linux-arm64
-          - os: darwin
-            arch: x86_64
-            runner: macos-13
-            asset: haql-rs-darwin-x86_64
-          - os: darwin
-            arch: arm64
-            runner: macos-latest
-            asset: haql-rs-darwin-arm64
+          # Optional: add arm64/macos when runners available (kept as examples, not required for v0.1.1)
+          # - os: linux
+          #   arch: arm64
+          #   runner: ubuntu-24.04-arm
+          #   asset: haql-rs-linux-arm64
+          # - os: darwin
+          #   arch: x86_64
+          #   runner: macos-13
+          #   asset: haql-rs-darwin-x86_64
+          # - os: darwin
+          #   arch: arm64
+          #   runner: macos-latest
+          #   asset: haql-rs-darwin-arm64
     steps:
       - uses: actions/checkout@v4
 
