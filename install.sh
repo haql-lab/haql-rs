@@ -1,9 +1,9 @@
 #!/bin/sh
 # haql-rs installer — rustup/uv style
-# Usage: curl -sSL https://raw.githubusercontent.com/No1MLEngineer/haql/master/install.sh | sh
+# Usage: curl -sSL https://raw.githubusercontent.com/No1MLEngineer/haql-releases/master/install.sh | sh
 set -eu
 
-REPO="No1MLEngineer/haql"
+REPO="No1MLEngineer/haql-releases"
 BIN_NAME="haql-rs"
 INSTALL_DIR="${HAQL_INSTALL_DIR:-$HOME/.local/bin}"
 FALLBACK_DIR="/usr/local/bin"

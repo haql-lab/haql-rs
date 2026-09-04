@@ -111,9 +111,10 @@ jobs:
           cat SHASUMS256.txt
           ls -lh dist/ || ls -R dist | head -n 100
 
-      - name: Create Release
+      - name: Create Release (public repo)
         uses: softprops/action-gh-release@v2
         with:
+          repository: No1MLEngineer/haql-releases
           files: |
             dist/haql-rs-*
             dist/haql_license-*
@@ -121,6 +122,6 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: false
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.RELEASES_REPO_TOKEN }}
 
   # For workflow_dispatch without tag, just upload artifacts (no release)

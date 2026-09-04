@@ -6,7 +6,7 @@
 
 **One-liner (linux x86_64, macOS):**
 ```bash
-curl -sSL https://raw.githubusercontent.com/No1MLEngineer/haql/master/install.sh | sh
+curl -sSL https://raw.githubusercontent.com/No1MLEngineer/haql-releases/master/install.sh | sh
 # installs to ~/.local/bin/haql-rs, verifies SHA256, checks PATH
 # then:
 haql-rs status
