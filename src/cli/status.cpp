@@ -39,13 +39,6 @@ int cmd_status(const ParsedArgs& args) {
             << "    haql v0.1.0\n"
             << "    C++20  static binary  zero dependencies\n\n";
 
-  std::cout << "  \033[1mDefault Architecture\033[0m\n"
-            << "    Shared trunk:  3 \u2192 64 \u2192 64 \u2192 64\n"
-            << "    P branch:     64 \u2192 64 \u2192 1\n"
-            << "    Sg branch:    64 \u2192 64 \u2192 1\n"
-            << "    Parameters:   ~17,416\n"
-            << "    Activation:   tanh\n\n";
-
   std::cout << "  \033[1mFeatures\033[0m\n";
   struct { const char* name; bool enabled; } features[] = {
     {"Single-phase PINN",    true},
@@ -72,11 +65,6 @@ int cmd_status(const ParsedArgs& args) {
             << (file_exists("fdm_2p_results.csv") ? "\033[32mfound\033[0m" : "\033[33mnot found\033[0m") << "\n"
             << "    pinn_results.csv:    "
             << (file_exists("pinn_results.csv") ? "\033[32mfound\033[0m" : "\033[33mnot found\033[0m") << "\n\n";
-
-  std::cout << "  \033[1mFDM Reference Targets (t=100 days)\033[0m\n"
-            << "    Injector p:  4801 psi\n"
-            << "    Producer p:  3840 psi\n"
-            << "    Producer Sg:   8.6%\n\n";
 
   term.success("Status report complete");
   return 0;
