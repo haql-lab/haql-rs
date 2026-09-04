@@ -1,0 +1,42 @@
+#!/bin/bash
+# haql pre-commit — prevent accidental secret/license commits
+set -e
+blocked=0
+echo "[haql pre-commit] scanning staged files..."
+staged=$(git diff --cached --name-only --diff-filter=ACM 2>/dev/null || true)
+if [ -z "$staged" ]; then
+  exit 0
+fi
+for f in $staged; do
+  [ -f "$f" ] || continue
+  base=$(basename "$f")
+  case "$base" in
+    private.key|public.key|registry.json|haql.license|*.key|*.pem|*.p12|*.pfx)
+      if [ "$f" = "include/haql/license/pubkey.h" ]; then continue; fi
+      echo "BLOCKED: $f matches secret filename ($base)" >&2
+      blocked=1
+      ;;
+  esac
+  # Only block real HAQL1. payload, not mere string literal in source
+  if grep -Eq "HAQL1\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{30,}" "$f" 2>/dev/null; then
+    case "$f" in
+      *.cpp|*.h|*.py|*.md|*.sh|*.yml|*.yaml) ;;
+      *) echo "BLOCKED: $f contains HAQL1. license code" >&2; blocked=1 ;;
+    esac
+  fi
+  if grep -q "BEGIN PRIVATE KEY" "$f" 2>/dev/null; then
+    if grep -Eq "[A-Za-z0-9+/=]{60,}" "$f" 2>/dev/null; then
+      echo "BLOCKED: $f contains private key material" >&2; blocked=1
+    fi
+  fi
+done
+for f in $staged; do
+  if [[ "$f" == *.csv ]]; then
+    sz=$(wc -c < "$f" 2>/dev/null || echo 0)
+    if [ "$sz" -gt 20971520 ]; then echo "BLOCKED: $f >20MB" >&2; blocked=1; fi
+  fi
+done
+if [ $blocked -eq 1 ]; then
+  echo "[haql pre-commit] rejected" >&2; exit 1
+fi
+echo "[haql pre-commit] ok"

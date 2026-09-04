@@ -44,3 +44,13 @@ jobs:
           ./build/src/benchmark_spe1 5 || true
           ./build/src/haql-rs --help || true
           ./build/src/haql-rs validate --epochs 2 || true
+      - name: Hardening smoke (input validation)
+        if: matrix.build_type == 'Release' && matrix.compiler == 'clang'
+        run: |
+          python3 tools/test_hardening_smoke.py
+      - name: ASan/UBSan (Sanitize)
+        if: matrix.compiler == 'clang' && matrix.build_type == 'Debug'
+        run: |
+          cmake -S . -B build-san -DCMAKE_BUILD_TYPE=Sanitize -DBUILD_TESTS=ON -DCMAKE_CXX_COMPILER=clang++-16 -DCMAKE_C_COMPILER=clang-16
+          cmake --build build-san -j$(nproc)
+          ctest --test-dir build-san --output-on-failure

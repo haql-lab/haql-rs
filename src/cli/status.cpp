@@ -1,7 +1,10 @@
 #include "haql/cli/status.h"
 #include "haql/cli/terminal.h"
+#include "haql/license/license.h"
+#include "haql/license/pubkey.h"
 #include <cstdio>
 #include <iostream>
+#include <vector>
 
 namespace haql {
 
@@ -16,7 +19,20 @@ int cmd_status(const ParsedArgs& args) {
   Terminal term(false);
   term.banner();
 
-  std::cout << "\n  \033[1mhaql \u2014 System Status\033[0m\n"
+  // ── License / Device ID (always shown, Claude Code-style) ─────────────
+  {
+    std::vector<unsigned char> pub(kHaqlLicensePubKey, kHaqlLicensePubKey + 32);
+    auto res = license::validate_customer_license(pub);
+    std::string hwid = license::get_hwid();
+    bool is_valid = (res.status == license::LicenseStatus::Valid);
+    bool has_license = (res.status != license::LicenseStatus::NoLicense);
+    term.welcome_box(hwid, res.detail, is_valid, res.days_remaining, has_license);
+    if (!is_valid) {
+      std::cout << "  \033[2m  Device ID: \033[0m\033[36m\033[1m" << hwid << "\033[0m\n\n";
+    }
+  }
+
+  std::cout << "  \033[1mhaql \u2014 System Status\033[0m\n"
             << "  " << std::string(48, '-') << "\n\n";
 
   std::cout << "  \033[1mVersion\033[0m\n"

@@ -12,6 +12,7 @@ struct ParsedArgs {
   bool help{false};
   bool quiet{false};
   bool dim{false};
+  bool parse_error{false};
 
   // Run flags
   int epochs{200};
@@ -65,6 +66,7 @@ ParsedArgs parse_args(int argc, char* argv[]);
 void print_usage(const char* prog, Command cmd);
 int cmd_chat();
 int cmd_license(const ParsedArgs& args);
+int cmd_onboard();
 
 } // namespace haql
 

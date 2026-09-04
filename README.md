@@ -2,6 +2,31 @@
 
 **haql** (Arabic: *field*, as in oil field) is a zero-dependency C++20 physics-informed neural network (PINN) engine for single-phase and two-phase (black-oil) reservoir flow simulation. It produces a 6.4 MB static binary with no external ML frameworks, Python, or CUDA dependencies.
 
+## Install
+
+**One-liner (linux x86_64, macOS):**
+```bash
+curl -sSL https://raw.githubusercontent.com/No1MLEngineer/haql/master/install.sh | sh
+# installs to ~/.local/bin/haql-rs, verifies SHA256, checks PATH
+# then:
+haql-rs status
+haql-rs run --epochs 5 -n 500 --quiet
+```
+
+**Manual (from source):**
+```bash
+git clone https://github.com/No1MLEngineer/haql.git
+cd haql
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j$(nproc)
+./build/src/haql-rs --help
+```
+
+**Verify release:** `SHASUMS256.txt` is published alongside each GitHub Release; `install.sh` checks it automatically. Or manually:
+```bash
+sha256sum -c SHASUMS256.txt --ignore-missing
+```
+
 ---
 
 ## Model Architecture

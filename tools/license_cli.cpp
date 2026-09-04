@@ -7,7 +7,7 @@
 // Commands:
 //   keygen [--dir <dir>]                 create private.key + public.key
 //   gen    --company <name> [--tier desktop|team|enterprise]
-//          [--seats <n>] [--days <n>|--exp <YYYY-MM-DD>] [--iss <tag>]
+//          [--seats <n>] [--days <n>|--exp <YYYY-MM-DD>] [--iss <tag>] [--hwid <hex>|--unbound]
 //                                        issue a license, print the code
 //   list   [--dir <dir>]                 show issued licenses
 //   revoke --id <nonce>                  revoke a license (registry only;
@@ -26,6 +26,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <sstream>
@@ -37,7 +38,7 @@ namespace {
 struct Args {
   std::string dir;
   std::string cmd;
-  std::string company, tier, iss, exp, license, id;
+  std::string company, tier, iss, exp, license, id, hwid;
   int seats = 0, days = 0;
   bool json = false;
 };
@@ -62,6 +63,8 @@ bool parse_args(int argc, char** argv, Args& a) {
     else if (arg == "--exp") a.exp = need("exp");
     else if (arg == "--iss") a.iss = need("iss");
     else if (arg == "--id") a.id = need("id");
+    else if (arg == "--hwid") a.hwid = need("hwid");
+    else if (arg == "--unbound" || arg == "--no-hwid") a.hwid = "unbound";
     else if (arg == "--json") a.json = true;
     else if (a.cmd == "verify") a.license = arg;
     else {
@@ -80,7 +83,7 @@ void usage() {
     << "haql-license — issue and verify haql subscription licenses\n\n"
     << "  keygen [--dir <dir>]\n"
     << "  gen --company <name> [--tier desktop|team|enterprise]\n"
-    << "      [--seats <n>] [--days <n>|--exp <YYYY-MM-DD>] [--iss <tag>]\n"
+    << "      [--seats <n>] [--days <n>|--exp <YYYY-MM-DD>] [--iss <tag>] [--hwid <hex>|--unbound]\n"
     << "  list [--dir <dir>]\n"
     << "  revoke --id <nonce>\n"
     << "  verify <code> [--dir <dir>]\n"
@@ -186,8 +189,15 @@ int main(int argc, char** argv) {
       std::cerr << "keygen failed\n";
       return 1;
     }
-    std::string mk = "mkdir -p " + a.dir;
-    if (std::system(mk.c_str()) != 0) return 1;
+    // Safe directory creation — no shell
+    try {
+      std::error_code ec;
+      std::filesystem::create_directories(a.dir, ec);
+      if (ec) { std::cerr << "mkdir failed: " << ec.message() << "\n"; return 1; }
+      if (!std::filesystem::is_directory(a.dir)) { std::cerr << "not a directory: " << a.dir << "\n"; return 1; }
+    } catch (const std::exception& e) {
+      std::cerr << "mkdir error: " << e.what() << "\n"; return 1;
+    }
     if (!write_private_key(a.dir, priv) || !write_public_key(a.dir, pub)) {
       std::cerr << "failed to write keys to " << a.dir << "\n";
       return 1;
@@ -235,8 +245,9 @@ int main(int argc, char** argv) {
       exp = today_plus_days(a.days);
     }
     std::string err;
+    std::string hw = a.hwid; // empty=auto(local HWID), "unbound"=portable
     std::string code = make_license(a.company, a.tier, a.seats, exp, a.iss,
-                                    priv, &err);
+                                    priv, &err, hw);
     if (code.empty()) {
       std::cerr << "gen failed: " << err << "\n";
       return 1;

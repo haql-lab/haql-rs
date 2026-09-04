@@ -41,3 +41,29 @@ venv/
 build-*/
 build-test/
 *.enc
+
+# ── Secrets & licensing (never commit) ─────────────────────────────────
+*.key
+*.pem
+*.p12
+*.pfx
+haql.license
+haql_license
+.license/
+.haql/
+.haql-license/
+private.key
+public.key
+registry.json
+SHASUMS256.txt
+*.license
+.env
+.env.*
+!.env.example
+secrets/
+
+# ── Release artifacts ─────────────────────────────────────────────────
+dist/
+*.tar.gz
+*.zip
+install.sh.bak

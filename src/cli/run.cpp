@@ -1,5 +1,6 @@
 #include "haql/cli/run.h"
 #include "haql/cli/terminal.h"
+#include "haql/core/types.h"
 #include "haql/io/csv.h"
 #include "haql/pinn/pinn2p.h"
 #include "haql/pinn/twophase.h"
@@ -30,9 +31,19 @@ int cmd_run(const ParsedArgs& args) {
 
   // Optional heterogeneous permeability map (SPE-10 etc): CSV  N×M bilinear
   if (!args.perm_map.empty()) {
-    auto perm_grid = haql::read_csv(args.perm_map);
+    Tensor perm_grid;
+    try {
+      perm_grid = haql::read_csv(args.perm_map);
+    } catch (const std::exception& e) {
+      std::cerr << "[haql] perm-map error: " << e.what() << "\n";
+      return 1;
+    }
     if (perm_grid.shape(0) == 0 || perm_grid.shape(1) == 0) {
       std::cerr << "perm-map: empty or unreadable: " << args.perm_map << "\n";
+      return 1;
+    }
+    if (perm_grid.shape(0) > 5000 || perm_grid.shape(1) > 5000) {
+      std::cerr << "perm-map: grid too large (max 5000×5000)\n";
       return 1;
     }
     Index nr = perm_grid.shape(0), nc = perm_grid.shape(1);
@@ -195,29 +206,40 @@ int cmd_run(const ParsedArgs& args) {
   if (!args.output.empty()) {
     term.phase_start("Writing CSV");
     Tensor out({11, 4});
-    auto write_csv = [&]() {
-      for (Index s = 0; s <= 10; ++s) {
-        Real frac = static_cast<Real>(s) / 10.0;
-        Real x = 0.05 + frac * 0.90;
-        Real y = 0.05 + frac * 0.90;
-        auto [p_nd, sg] = solver.predict(x, y, eval_time);
-        out.at(s, 0) = x;
-        out.at(s, 1) = y;
-        out.at(s, 2) = p_nd * p_i;
-        out.at(s, 3) = sg;
-      }
+    for (Index s = 0; s <= 10; ++s) {
+      Real frac = static_cast<Real>(s) / 10.0;
+      Real x = 0.05 + frac * 0.90;
+      Real y = 0.05 + frac * 0.90;
+      auto [p_nd, sg] = solver.predict(x, y, eval_time);
+      out.at(s, 0) = x;
+      out.at(s, 1) = y;
+      out.at(s, 2) = p_nd * p_i;
+      out.at(s, 3) = sg;
+    }
+    try {
       haql::write_csv(out, args.output);
-    };
-    write_csv();
+    } catch (const std::exception& e) {
+      std::cerr << "[haql] write_csv failed: " << e.what() << "\n";
+      return 1;
+    }
     term.phase_done();
     term.success("Results written to " + args.output);
   }
 
   // ── Grid output ────────────────────────────────────────────────────
   if (args.grid > 1) {
+    // Overflow-safe grid allocation (grid*grid)
+    Size gsz = 0;
+    try { gsz = safe_mul(static_cast<Size>(args.grid), static_cast<Size>(args.grid)); }
+    catch (const std::exception& e) { std::cerr << "[haql] grid overflow: " << e.what() << "\n"; return 1; }
+    if (gsz > 250000) { std::cerr << "[haql] grid too large (max 500 => 250k cells, got " << gsz << ")\n"; return 1; }
     std::string grid_path = args.output.empty() ? "field.csv" : args.output;
+    // Validate grid path
+    if (grid_path.size() > 4096 || grid_path.find('\0')!=std::string::npos) {
+      std::cerr << "[haql] invalid grid path\n"; return 1;
+    }
     term.phase_start("Writing grid");
-    Tensor grid({static_cast<Index>(args.grid * args.grid), 4});
+    Tensor grid({static_cast<Index>(gsz), 4});
     Index idx = 0;
     for (int i = 0; i < args.grid; ++i) {
       Real x = (static_cast<Real>(i) + 0.5) / static_cast<Real>(args.grid);
@@ -231,7 +253,8 @@ int cmd_run(const ParsedArgs& args) {
         ++idx;
       }
     }
-    haql::write_csv(grid, grid_path);
+    try { haql::write_csv(grid, grid_path); }
+    catch (const std::exception& e) { std::cerr << "[haql] write_csv grid failed: " << e.what() << "\n"; return 1; }
     term.phase_done();
     term.success("Field grid written to " + grid_path);
   }

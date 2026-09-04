@@ -136,7 +136,89 @@ void Terminal::banner() {
     std::cout << MAGENTA << line << RESET << "\n";
 
   std::cout << MAGENTA << DIM << "  ─── Physics-Informed Neural Network for Reservoir Simulation ───"
-            << RESET << "\n\n";
+             << RESET << "\n";
+  // version line like Claude Code — dim, right under banner
+  std::cout << DIM << "  haql v0.1.0  ·  C++20  ·  PINN Reservoir Engine"
+            << "  ·  " << DIM << "https://github.com/No1MLEngineer/haql" << RESET << "\n\n";
+}
+
+// ── Onboarding (Claude Code-style welcome + license boxes) ───────────────
+void Terminal::welcome_box(const std::string& hwid,
+                           const std::string& license_detail,
+                           bool is_valid, int days_remaining,
+                           bool has_license) {
+  if (quiet_) return;
+  const std::size_t inner = 58;
+  auto line = [&](const std::string& txt, const char* color = nullptr) {
+    std::cout << DIM << "  │ " << RESET;
+    if (color) std::cout << color;
+    std::cout << txt;
+    // pad to inner (account for visible chars only — we assume txt has no ANSI; caller handles)
+    std::size_t vis = txt.size();
+    // rough: strip ANSI would be complex; we keep pad based on last segment without ANSI
+    // For our usage txt is plain, so fine.
+    if (vis < inner) std::cout << std::string(inner - vis, ' ');
+    std::cout << DIM << " │" << RESET << "\n";
+  };
+  auto blank = [&]() { line(std::string(inner, ' ')); };
+
+  if (is_valid) {
+    // Licensed state — green header
+    std::cout << BOLD << "  ┌─ License active " << std::string(inner - 18, '-') << "┐" << RESET << "\n";
+    std::cout << DIM << "  │ " << RESET << GREEN << BOLD << "  ✓ " << license_detail << RESET;
+    // pad manually
+    std::size_t vis = 4 + license_detail.size();
+    if (vis < inner) std::cout << std::string(inner - vis, ' ');
+    std::cout << DIM << " │" << RESET << "\n";
+    std::string sub = std::to_string(days_remaining) + " days remaining  ·  HWID: " + hwid;
+    if (days_remaining < 0) sub = "expired  ·  HWID: " + hwid;
+    std::cout << DIM << "  │   " << RESET << DIM << sub << RESET;
+    std::size_t vis2 = 3 + sub.size();
+    if (vis2 < inner) std::cout << std::string(inner - vis2, ' ');
+    std::cout << DIM << " │" << RESET << "\n";
+    std::cout << DIM << "  └" << std::string(inner + 2, '-') << "┘" << RESET << "\n\n";
+    std::cout << DIM << "  Try: " << RESET << "haql-rs run -e 50 -n 800" << DIM << "  ·  "
+              << RESET << "haql-rs status" << DIM << "  ·  " << RESET << "haql-rs --help" << DIM << " for all commands" << RESET << "\n\n";
+  } else {
+    std::string title = has_license ? "License issue" : "Welcome to haql";
+    std::cout << BOLD << "  ┌─ " << title << " " << std::string(inner - title.size() - 3, '-') << "┐" << RESET << "\n";
+    if (!has_license) {
+      line("First run — no license found.", YELLOW);
+    } else {
+      // show detail truncated to inner
+      std::string d = license_detail;
+      if (d.size() > inner) d = d.substr(0, inner - 3) + "...";
+      line(d, RED);
+    }
+    blank();
+    // HWID line — highlight with cyan + bold
+    std::cout << DIM << "  │ " << RESET << "  Your Device ID (HWID):  " << CYAN << BOLD << hwid << RESET;
+    std::size_t vis = 26 + hwid.size();
+    if (vis < inner) std::cout << std::string(inner - vis, ' ');
+    std::cout << DIM << " │" << RESET << "\n";
+    line("  Send this ID to your provider to receive your", DIM);
+    line("  HAQL1. license key.", DIM);
+    blank();
+    line("  Then activate (pick one):", BOLD);
+    line("    haql-rs license              # paste interactively", nullptr);
+    line("    HAQL_LICENSE=HAQL1... haql-rs run -e 5", DIM);
+    line("    echo HAQL1... > ~/.haql/license.key", DIM);
+    blank();
+    line("  Tip: haql-rs status  ·  haql-rs license --hwid  ·  haql-rs --help", DIM);
+    std::cout << DIM << "  └" << std::string(inner + 2, '-') << "┘" << RESET << "\n\n";
+  }
+}
+
+void Terminal::license_box(const std::string& hwid,
+                           const std::string& license_detail,
+                           bool is_valid) {
+  // Reuse welcome_box with has_license=true for consistency
+  welcome_box(hwid, license_detail, is_valid, 0, !is_valid ? true : true);
+}
+
+void Terminal::hint(const std::string& msg) {
+  if (quiet_) return;
+  std::cout << DIM << "  " << msg << RESET << "\n";
 }
 
 // ── Config summary ────────────────────────────────────────────────────────

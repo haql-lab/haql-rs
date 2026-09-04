@@ -1,14 +1,108 @@
 #include "haql/cli/cli.h"
+#include <cerrno>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <iostream>
+#include <limits>
 #include <string>
+#if !defined(_WIN32)
+#include <unistd.h>
+#include <sys/wait.h>
+#endif
 
 namespace haql {
-
+namespace {
 static bool match(const char* arg, const char* long_name) {
   return std::strcmp(arg, long_name) == 0;
 }
+
+bool parse_int_checked(const char* s, int& out, int lo, int hi, const char* name) {
+  if (!s || !*s) { std::cerr << "Missing value for " << name << "\n"; return false; }
+  char* end = nullptr;
+  errno = 0;
+  long v = std::strtol(s, &end, 10);
+  if (errno != 0 || end==s || *end!='\0') {
+    std::cerr << "Invalid integer for " << name << ": " << s << "\n";
+    return false;
+  }
+  if (v < lo || v > hi) {
+    std::cerr << name << " out of range [" << lo << "," << hi << "]: " << v << "\n";
+    return false;
+  }
+  out = static_cast<int>(v);
+  return true;
+}
+bool parse_double_checked(const char* s, double& out, double lo, double hi, const char* name) {
+  if (!s || !*s) { std::cerr << "Missing value for " << name << "\n"; return false; }
+  char* end = nullptr;
+  errno = 0;
+  double v = std::strtod(s, &end);
+  if (errno != 0 || end==s || *end!='\0') {
+    std::cerr << "Invalid number for " << name << ": " << s << "\n";
+    return false;
+  }
+  if (!std::isfinite(v)) {
+    std::cerr << name << " must be finite: " << s << "\n";
+    return false;
+  }
+  if (v < lo || v > hi) {
+    std::cerr << name << " out of range [" << lo << "," << hi << "]: " << v << "\n";
+    return false;
+  }
+  out = v;
+  return true;
+}
+bool validate_path(const std::string& p, bool must_exist, const char* name) {
+  if (p.empty() || p.size()>4096) {
+    std::cerr << name << ": invalid path length\n"; return false;
+  }
+  if (p.find('\0')!=std::string::npos || p.find('\n')!=std::string::npos || p.find('\r')!=std::string::npos) {
+    std::cerr << name << ": path contains illegal character\n"; return false;
+  }
+  // Reject shell metachars to prevent injection if path ever used in shell context
+  const std::string bad = "|;&$`\\\"'<>*?"; // *? allowed but caution
+  // We allow *? in globs but not here
+  for(char c: p){
+    if(c=='|'||c==';'||c=='&'||c=='$'||c=='`'){
+      std::cerr << name << ": path contains shell metacharacter\n"; return false;
+    }
+  }
+  // Check traversal component ".." as path element
+  std::filesystem::path fp(p);
+  for(auto& comp: fp){
+    if(comp==".."){
+      std::cerr << name << ": path traversal '..' not allowed: " << p << "\n"; return false;
+    }
+  }
+  if(must_exist){
+    std::error_code ec;
+    auto st = std::filesystem::status(fp, ec);
+    if(ec){ std::cerr << name << ": cannot stat " << p << " (" << ec.message() << ")\n"; return false; }
+    if(!std::filesystem::is_regular_file(st)){
+      std::cerr << name << ": not a regular file: " << p << "\n"; return false;
+    }
+    auto sz = std::filesystem::file_size(fp, ec);
+    if(!ec && sz > 20*1024*1024){
+      std::cerr << name << ": file too large: " << p << " (" << sz << " bytes)\n"; return false;
+    }
+  } else {
+    // For output: ensure parent exists or is creatable and not traversal
+    auto parent = fp.parent_path();
+    if(!parent.empty()){
+      std::error_code ec;
+      if(std::filesystem::exists(parent, ec)){
+        if(!std::filesystem::is_directory(parent, ec)){
+          std::cerr << name << ": parent not a directory: " << parent << "\n"; return false;
+        }
+      }
+      // Check parent traversal already done
+    }
+  }
+  return true;
+}
+} // anon
 
 ParsedArgs parse_args(int argc, char* argv[]) {
   ParsedArgs args;
@@ -38,11 +132,9 @@ ParsedArgs parse_args(int argc, char* argv[]) {
     args.license_hwid = true;
     return args;
   } else if (cmd_str[0] == '-') {
-    // Bare flags with no command: treat as `run` and parse from argv[1]
     args.cmd = Command::RUN;
     flag_start = 1;
   } else {
-    // Unknown command: show onboarding help
     args.cmd = Command::NONE;
     args.help = true;
     return args;
@@ -55,93 +147,170 @@ ParsedArgs parse_args(int argc, char* argv[]) {
     } else if (match(a, "--quiet") || match(a, "-q")) {
       args.quiet = true;
     } else if ((match(a, "--epochs") || match(a, "-e")) && i + 1 < argc) {
-      args.epochs = static_cast<int>(std::atol(argv[++i]));
+      int v=args.epochs;
+      if(!parse_int_checked(argv[++i], v, 1, 100000, "--epochs")) { args.parse_error=true; args.help=true; return args; }
+      args.epochs=v;
     } else if (match(a, "--lr") && i + 1 < argc) {
-      args.lr = std::atof(argv[++i]);
+      double v=args.lr;
+      if(!parse_double_checked(argv[++i], v, 1e-9, 1.0, "--lr")) { args.parse_error=true; args.help=true; return args; }
+      args.lr=v;
     } else if (match(a, "--lambda-oil") && i + 1 < argc) {
-      args.lambda_oil = std::atof(argv[++i]);
+      double v=args.lambda_oil;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--lambda-oil")) { args.parse_error=true; args.help=true; return args; }
+      args.lambda_oil=v;
     } else if (match(a, "--lambda-gas") && i + 1 < argc) {
-      args.lambda_gas = std::atof(argv[++i]);
+      double v=args.lambda_gas;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--lambda-gas")) { args.parse_error=true; args.help=true; return args; }
+      args.lambda_gas=v;
     } else if (match(a, "--lambda-bc") && i + 1 < argc) {
-      args.lambda_bc = std::atof(argv[++i]);
+      double v=args.lambda_bc;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--lambda-bc")) { args.parse_error=true; args.help=true; return args; }
+      args.lambda_bc=v;
     } else if (match(a, "--lambda-ic") && i + 1 < argc) {
-      args.lambda_ic = std::atof(argv[++i]);
+      double v=args.lambda_ic;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--lambda-ic")) { args.parse_error=true; args.help=true; return args; }
+      args.lambda_ic=v;
     } else if (match(a, "--lambda-well") && i + 1 < argc) {
-      args.lambda_well = std::atof(argv[++i]);
+      double v=args.lambda_well;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--lambda-well")) { args.parse_error=true; args.help=true; return args; }
+      args.lambda_well=v;
     } else if (match(a, "--weight-well") && i + 1 < argc) {
-      args.weight_well = std::atof(argv[++i]);
+      double v=args.weight_well;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--weight-well")) { args.parse_error=true; args.help=true; return args; }
+      args.weight_well=v;
     } else if ((match(a, "--interior") || match(a, "-n") || match(a, "--n")) && i + 1 < argc) {
-      args.interior = static_cast<int>(std::atol(argv[++i]));
-      if (args.interior < 300) {
-        std::cerr << "[haql] --interior " << args.interior << " too small, clamping to 300 (use >=500 recommended)\n";
-        args.interior = 300;
+      int v=args.interior;
+      if(!parse_int_checked(argv[++i], v, 1, 100000, "--interior")) { args.parse_error=true; args.help=true; return args; }
+      if (v < 300) {
+        std::cerr << "[haql] --interior " << v << " too small, clamping to 300 (use >=500 recommended)\n";
+        v = 300;
       }
+      args.interior=v;
     } else if (match(a, "--boundary") && i + 1 < argc) {
-      args.boundary = static_cast<int>(std::atol(argv[++i]));
+      int v=args.boundary;
+      if(!parse_int_checked(argv[++i], v, 0, 10000, "--boundary")) { args.parse_error=true; args.help=true; return args; }
+      args.boundary=v;
     } else if (match(a, "--initial") && i + 1 < argc) {
-      args.initial = static_cast<int>(std::atol(argv[++i]));
+      int v=args.initial;
+      if(!parse_int_checked(argv[++i], v, 0, 10000, "--initial")) { args.parse_error=true; args.help=true; return args; }
+      args.initial=v;
     } else if ((match(a, "--t-max") || match(a, "--tmax")) && i + 1 < argc) {
-      args.t_max = std::atof(argv[++i]);
+      double v=args.t_max;
+      if(!parse_double_checked(argv[++i], v, 0.1, 1e6, "--t-max")) { args.parse_error=true; args.help=true; return args; }
+      args.t_max=v;
     } else if (match(a, "--well-pde") && i + 1 < argc) {
-      args.well_pde = static_cast<int>(std::atol(argv[++i]));
+      int v=args.well_pde;
+      if(!parse_int_checked(argv[++i], v, 0, 10000, "--well-pde")) { args.parse_error=true; args.help=true; return args; }
+      args.well_pde=v;
     } else if (match(a, "--eval-time") && i + 1 < argc) {
-      args.eval_time = std::atof(argv[++i]);
+      double v=args.eval_time;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--eval-time")) { args.parse_error=true; args.help=true; return args; }
+      args.eval_time=v;
     } else if ((match(a, "--output") || match(a, "-o")) && i + 1 < argc) {
-      args.output = argv[++i];
+      const char* val = argv[++i];
+      std::string s(val);
+      if(!validate_path(s, false, "--output")) { args.parse_error=true; args.help=true; return args; }
+      // Also enforce extension sanity
+      if(s.size()>4 && s.find("..")!=std::string::npos){ std::cerr<<"--output: double dot not allowed\n"; args.parse_error=true; args.help=true; return args; }
+      args.output=s;
     } else if ((match(a, "--perm-map") || match(a, "--perm_map")) && i + 1 < argc) {
-      args.perm_map = argv[++i];
+      const char* val = argv[++i];
+      std::string s(val);
+      if(!validate_path(s, true, "--perm-map")) { args.parse_error=true; args.help=true; return args; }
+      args.perm_map=s;
     } else if ((match(a, "--injector-rate") || match(a, "--inj")) && i + 1 < argc) {
-      args.injector_rate = std::atof(argv[++i]);
+      double v=args.injector_rate;
+      if(!parse_double_checked(argv[++i], v, 0, 1e7, "--inj")) { args.parse_error=true; args.help=true; return args; }
+      args.injector_rate=v;
     } else if ((match(a, "--producer-rate") || match(a, "--prod")) && i + 1 < argc) {
-      args.producer_rate = std::atof(argv[++i]);
+      double v=args.producer_rate;
+      if(!parse_double_checked(argv[++i], v, 0, 1e7, "--prod")) { args.parse_error=true; args.help=true; return args; }
+      args.producer_rate=v;
     } else if ((match(a, "--porosity") || match(a, "--phi")) && i + 1 < argc) {
-      args.porosity = std::atof(argv[++i]);
+      double v=args.porosity;
+      if(!parse_double_checked(argv[++i], v, 0.01, 1.0, "--phi")) { args.parse_error=true; args.help=true; return args; }
+      args.porosity=v;
     } else if ((match(a, "--permeability") || match(a, "--perm") || match(a, "-k")) && i + 1 < argc) {
-      args.permeability = std::atof(argv[++i]);
+      double v=args.permeability;
+      if(!parse_double_checked(argv[++i], v, 0.1, 1e6, "--perm")) { args.parse_error=true; args.help=true; return args; }
+      args.permeability=v;
     } else if ((match(a, "--p-init") || match(a, "--pi")) && i + 1 < argc) {
-      args.p_init = std::atof(argv[++i]);
+      double v=args.p_init;
+      if(!parse_double_checked(argv[++i], v, 100, 20000, "--pi")) { args.parse_error=true; args.help=true; return args; }
+      args.p_init=v;
     } else if (match(a, "--pvt") && i + 1 < argc) {
       std::string v = argv[++i];
+      if(v!="spe1" && v!="punq"){ std::cerr<<"--pvt must be spe1 or punq\n"; args.parse_error=true; args.help=true; return args; }
       args.pvt = (v == "punq") ? 1 : 0;
     } else if (match(a, "--x-inj") && i + 1 < argc) {
-      args.x_inj = std::atof(argv[++i]);
+      double v=args.x_inj;
+      if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--x-inj")) { args.parse_error=true; args.help=true; return args; }
+      args.x_inj=v;
     } else if (match(a, "--y-inj") && i + 1 < argc) {
-      args.y_inj = std::atof(argv[++i]);
+      double v=args.y_inj;
+      if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--y-inj")) { args.parse_error=true; args.help=true; return args; }
+      args.y_inj=v;
     } else if (match(a, "--x-prod") && i + 1 < argc) {
-      args.x_prod = std::atof(argv[++i]);
+      double v=args.x_prod;
+      if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--x-prod")) { args.parse_error=true; args.help=true; return args; }
+      args.x_prod=v;
     } else if (match(a, "--y-prod") && i + 1 < argc) {
-      args.y_prod = std::atof(argv[++i]);
+      double v=args.y_prod;
+      if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--y-prod")) { args.parse_error=true; args.help=true; return args; }
+      args.y_prod=v;
     } else if (match(a, "--disable-idw") || match(a, "--no-idw")) {
       args.disable_idw = true;
     } else if (match(a, "--target-inj") && i + 1 < argc) {
-      args.target_inj_psi = std::atof(argv[++i]);
+      double v=args.target_inj_psi;
+      if(!parse_double_checked(argv[++i], v, 100, 20000, "--target-inj")) { args.parse_error=true; args.help=true; return args; }
+      args.target_inj_psi=v;
     } else if (match(a, "--target-prod") && i + 1 < argc) {
-      args.target_prod_psi = std::atof(argv[++i]);
+      double v=args.target_prod_psi;
+      if(!parse_double_checked(argv[++i], v, 100, 20000, "--target-prod")) { args.parse_error=true; args.help=true; return args; }
+      args.target_prod_psi=v;
     } else if (match(a, "--target-sg") && i + 1 < argc) {
-      args.target_sg = std::atof(argv[++i]);
+      double v=args.target_sg;
+      if(!parse_double_checked(argv[++i], v, 0, 1.0, "--target-sg")) { args.parse_error=true; args.help=true; return args; }
+      args.target_sg=v;
     } else if (match(a, "--grid") && i + 1 < argc) {
-      args.grid = std::atoi(argv[++i]);
+      int v=args.grid;
+      if(!parse_int_checked(argv[++i], v, 0, 500, "--grid")) { args.parse_error=true; args.help=true; return args; }
+      args.grid=v;
     } else if (match(a, "--rar-interval") && i + 1 < argc) {
-      args.rar_interval = static_cast<int>(std::atol(argv[++i]));
+      int v=args.rar_interval;
+      if(!parse_int_checked(argv[++i], v, 0, 10000, "--rar-interval")) { args.parse_error=true; args.help=true; return args; }
+      args.rar_interval=v;
     } else if (match(a, "--grad-clip") && i + 1 < argc) {
-      args.grad_clip = std::atof(argv[++i]);
+      double v=args.grad_clip;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--grad-clip")) { args.parse_error=true; args.help=true; return args; }
+      args.grad_clip=v;
     } else if (match(a, "--no-cosine-decay")) {
       args.cosine_decay = false;
     } else if (match(a, "--x") && i + 1 < argc) {
-      args.x = std::atof(argv[++i]);
+      double v=args.x;
+      if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--x")) { args.parse_error=true; args.help=true; return args; }
+      args.x=v;
     } else if (match(a, "--y") && i + 1 < argc) {
-      args.y = std::atof(argv[++i]);
+      double v=args.y;
+      if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--y")) { args.parse_error=true; args.help=true; return args; }
+      args.y=v;
     } else if (match(a, "--t") && i + 1 < argc) {
-      args.t = std::atof(argv[++i]);
+      double v=args.t;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--t")) { args.parse_error=true; args.help=true; return args; }
+      args.t=v;
     } else if (match(a, "--tolerance") && i + 1 < argc) {
-      args.tolerance = std::atof(argv[++i]);
+      double v=args.tolerance;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--tolerance")) { args.parse_error=true; args.help=true; return args; }
+      args.tolerance=v;
     } else if (match(a, "--dim")) {
       args.dim = true;
     } else if (args.cmd == Command::LICENSE) {
       if (match(a, "--hwid")) args.license_hwid = true;
-      // else ignore subcommand status/add
     } else {
       std::cerr << "Unknown flag: " << a << "\n";
+      args.parse_error=true;
+      args.help=true;
+      return args;
     }
   }
 
@@ -234,17 +403,42 @@ void print_usage(const char* prog, Command cmd) {
 }
 
 int cmd_chat() {
+#if defined(_WIN32)
+  std::cerr << "[haql] chat not yet hardened on Windows; use haql-chat.py directly\n";
+  return 1;
+#else
   const char* candidates[] = {
     "../tools/haql-chat.py",
     "/home/cakepc/Desktop/haql/tools/haql-chat.py",
     "/usr/local/share/haql/tools/haql-chat.py",
+    "tools/haql-chat.py",
+    "./tools/haql-chat.py",
   };
-  std::string script = candidates[0];
+  std::string script;
   for (auto c : candidates) {
-    if (FILE* f = std::fopen(c, "r")) { std::fclose(f); script = c; break; }
+    if (std::filesystem::exists(c) && std::filesystem::is_regular_file(c)) { script = c; break; }
   }
-  std::string cmd = "python3 " + script;
-  return std::system(cmd.c_str());
+  if (script.empty()) {
+    std::cerr << "[haql] haql-chat.py not found (searched ../tools/haql-chat.py)\n";
+    return 1;
+  }
+  // Safe fork+exec without shell — no string-built command
+  pid_t pid = fork();
+  if (pid < 0) { std::cerr << "fork failed: " << strerror(errno) << "\n"; return 1; }
+  if (pid == 0) {
+    // child
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+    execlp("python3", "python3", script.c_str(), (char*)nullptr);
+#pragma GCC diagnostic pop
+    _exit(127);
+  }
+  int status=0;
+  if (waitpid(pid, &status, 0) < 0) { std::cerr << "waitpid failed\n"; return 1; }
+  if (WIFEXITED(status)) return WEXITSTATUS(status);
+  if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
+  return 1;
+#endif
 }
 
 } // namespace haql

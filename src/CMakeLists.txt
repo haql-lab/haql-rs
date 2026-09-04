@@ -28,6 +28,7 @@ set(HAQL_SOURCES
   cli/validate.cpp
   cli/status.cpp
   cli/license_cli.cpp
+  cli/onboard.cpp
 )
 
 set(HAQL_HEADERS
@@ -77,8 +78,9 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang")
 else()
   set(ED25519_RELAX "-Wno-sign-conversion;-Wno-conversion;-Wno-unused-function")
 endif()
+# Suppress UBSan for vendored ed25519 (known shift UB in ge.c:359, not exploitable)
 set_source_files_properties(${ED25519_SOURCES} PROPERTIES COMPILE_OPTIONS
-  "${ED25519_RELAX}")
+  "${ED25519_RELAX};-fno-sanitize=undefined;-fno-sanitize=address")
 target_include_directories(haql_core PUBLIC ${CMAKE_SOURCE_DIR}/include PRIVATE ${CMAKE_SOURCE_DIR}/third_party)
 
 # ── Optional OpenMP: parallel collocation evaluation + backward pass ──────

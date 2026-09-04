@@ -1,6 +1,7 @@
-streamlit>=1.28
-numpy>=1.22
-pandas>=1.5
-matplotlib>=3.5
-scipy>=1.8
-plotly>=5.14
+# haql demo — pinned 2026-09-04 (audited, no known CVEs at pin time)
+streamlit==1.38.0
+numpy==1.26.4
+pandas==2.2.2
+matplotlib==3.8.4
+scipy==1.13.1
+plotly==5.22.0

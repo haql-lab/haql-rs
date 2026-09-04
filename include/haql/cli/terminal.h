@@ -57,6 +57,13 @@ public:
   // ── Results ─────────────────────────────────────────────────────────
   void results_table(const PINNResults& r, const FDMTargets& fdm);
 
+  // ── Onboarding (Claude Code-style) ──────────────────────────────────
+  void welcome_box(const std::string& hwid, const std::string& license_detail,
+                   bool is_valid, int days_remaining, bool has_license);
+  void license_box(const std::string& hwid, const std::string& license_detail,
+                   bool is_valid);
+  void hint(const std::string& msg);
+
   // ── Misc ────────────────────────────────────────────────────────────
   void error(const std::string& msg);
   void success(const std::string& msg);

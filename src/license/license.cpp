@@ -8,6 +8,7 @@
 #include <ctime>
 #include <fstream>
 #include <iomanip>
+#include <iostream>
 #include <random>
 #include <sstream>
 
@@ -15,6 +16,10 @@
 #include <io.h>
 #endif
 #include <sys/stat.h>
+#if !defined(_WIN32)
+#include <unistd.h>
+#include <sys/wait.h>
+#endif
 
 extern "C" {
 #include "ed25519/ed25519.h"
@@ -234,7 +239,14 @@ std::string make_license(const std::string& company, const std::string& tier,
      << "\",\"nonce\":\"" << b64url_encode(std::vector<uint8_t>(nonce.begin(),
                                                                  nonce.end()))
      << "\"";
-  std::string h = hwid.empty() ? get_hwid() : hwid;
+  std::string h;
+  if (hwid.empty()) {
+    h = get_hwid();
+  } else if (hwid == "unbound" || hwid == "none" || hwid == "__unbound__") {
+    h = "";
+  } else {
+    h = hwid;
+  }
   if (!h.empty()) os << ",\"hwid\":\"" << json_escape(h) << "\"";
   os << "}";
   std::string json = os.str();
@@ -309,24 +321,77 @@ LicenseResult validate_license(const std::string& license,
     r.days_remaining = static_cast<int>((ta - tb) / 86400);
 
   // Online revocation check (if HAQL_LIC_SERVER set, e.g. https://lic.haql.com/check)
+  // Hardened: no shell, safe fork+exec, strict URL validation, timeout 3s
   if (const char* srv = std::getenv("HAQL_LIC_SERVER"); srv && *srv) {
-    // Cheap online check: curl with 3s timeout, expects "OK" or "REVOKED"
-    std::string cmd = std::string("curl -s -m 3 \"") + srv + "?lic=" + payload_b64 + "\" 2>/dev/null";
-    FILE* pp = popen(cmd.c_str(), "r");
-    if (pp) {
-      char buf[32] = {0};
-      if (fgets(buf, sizeof(buf), pp)) {
-        std::string resp(buf);
-        if (resp.find("REVOKED") != std::string::npos) {
-          pclose(pp);
-          r.status = LicenseStatus::InvalidSignature;
-          r.detail = "license revoked (server)";
-          return r;
+    std::string srv_str(srv);
+    // ── URL validation ──────────────────────────────────────────────────
+    if (srv_str.size() > 2048) {
+      std::cerr << "[haql] HAQL_LIC_SERVER URL too long\n";
+    } else if (srv_str.find('\0')!=std::string::npos || srv_str.find('\n')!=std::string::npos || srv_str.find('\r')!=std::string::npos) {
+      std::cerr << "[haql] HAQL_LIC_SERVER contains illegal char\n";
+    } else if (srv_str.find(';')!=std::string::npos || srv_str.find('|')!=std::string::npos || srv_str.find('&')!=std::string::npos || srv_str.find('`')!=std::string::npos || srv_str.find('$')!=std::string::npos || srv_str.find('"')!=std::string::npos || srv_str.find('\'')!=std::string::npos) {
+      std::cerr << "[haql] HAQL_LIC_SERVER contains shell metachar\n";
+    } else if (!(srv_str.rfind("https://",0)==0 || srv_str.rfind("http://",0)==0)) {
+      std::cerr << "[haql] HAQL_LIC_SERVER must start with https:// or http://\n";
+    } else {
+      // Validate payload_b64 charset (b64url)
+      bool b64_ok=true;
+      for(char c: payload_b64){ if(!((c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9')||c=='-'||c=='_' )) {b64_ok=false;break;}}
+      if(!b64_ok){
+        std::cerr << "[haql] license payload has illegal chars\n";
+      } else {
+        std::string url = srv_str + "?lic=" + payload_b64;
+        if (url.size() > 4096) {
+          std::cerr << "[haql] revocation URL too long\n";
+        } else {
+#if defined(_WIN32)
+          // Windows: skip online check (no fork), remain offline-hardened
+          (void)url;
+#else
+          // Safe fork+pipe+execlp without shell
+          int pipefd[2];
+          if (pipe(pipefd)==0) {
+            pid_t pid = fork();
+            if (pid==0) {
+              // child
+              close(pipefd[0]);
+              dup2(pipefd[1], STDOUT_FILENO);
+              close(pipefd[1]);
+              // close stdin/stderr to avoid leakage
+              // execlp curl -s -m 3 <url> (no shell)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wold-style-cast"
+              execlp("curl", "curl", "-s", "-m", "3", url.c_str(), (char*)nullptr);
+#pragma GCC diagnostic pop
+              _exit(127);
+            } else if (pid > 0) {
+              close(pipefd[1]);
+              char buf[64]={0};
+              ssize_t n = read(pipefd[0], buf, sizeof(buf)-1);
+              close(pipefd[0]);
+              int status=0;
+              // wait with timeout? rely on curl -m 3
+              waitpid(pid, &status, 0);
+              if (n>0) {
+                std::string resp(buf, static_cast<size_t>(n));
+                if (resp.find("REVOKED") != std::string::npos) {
+                  r.status = LicenseStatus::InvalidSignature;
+                  r.detail = "license revoked (server)";
+                  return r;
+                }
+              }
+            } else {
+              close(pipefd[0]); close(pipefd[1]);
+              std::cerr << "[haql] fork failed for license check\n";
+            }
+          } else {
+            std::cerr << "[haql] pipe failed for license check\n";
+          }
+#endif
         }
       }
-      pclose(pp);
     }
-    // No server or no REVOKED -> allow offline fallback (don't fail closed for air-gap)
+    // No REVOKED -> allow offline fallback (don't fail closed for air-gap)
   }
 
   r.status = LicenseStatus::Valid;
@@ -402,6 +467,10 @@ std::optional<std::string> find_license_file() {
     std::vector<uint8_t> b;
     if (read_bytes(c, b)) {
       std::string s(b.begin(), b.end());
+      // trim whitespace/newline from file
+      size_t a = s.find_first_not_of(" \t\r\n");
+      size_t z = s.find_last_not_of(" \t\r\n");
+      if (a != std::string::npos && z != std::string::npos) s = s.substr(a, z - a + 1);
       if (s.rfind("HAQL1.", 0) == 0) return s;
     }
   }
