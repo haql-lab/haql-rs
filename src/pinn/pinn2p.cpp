@@ -64,12 +64,19 @@ std::pair<Real, Real> TwoPhaseMLP::forward_raw(Real x, Real y, Real t) {
       for (auto& v : s_current) v = std::tanh(v);
   }
   Real p_out = p_current.empty() ? 0.0 : p_current[0];
-  Real s_out = s_current.empty() ? 0.0 : s_current[0];
+  Real s_raw = s_current.empty() ? 0.0 : s_current[0];
+  last_s_raw_ = s_raw;
+  Real s_out = 1.0 / (1.0 + std::exp(-s_raw)); // hard [0,1] via sigmoid
   return {p_out, s_out};
 }
 
 void TwoPhaseMLP::backward_raw(Real dL_dp, Real dL_dSg) {
   std::vector<Real> s_grad = {dL_dSg};
+  // Hard sigmoid derivative for Sg output head [0,1]
+  {
+    Real sig = 1.0 / (1.0 + std::exp(-last_s_raw_));
+    s_grad[0] *= sig * (1.0 - sig);
+  }
   for (Index i = static_cast<Index>(s_branch_.size()); i > 0; --i) {
     Index idx = i - 1;
     if (idx + 1 < static_cast<Index>(s_branch_.size())) {
@@ -895,6 +902,63 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         }
       }
     }
+    Real loss_sg_global = 0.0;
+    Real w_sg_global = 5.0; // fixed, not EMA
+    // ── Global Sg bounds [0,1] (soft, fixed weight, all interior incl. Center) ──
+    // Previous bounds only checked 2 well blocks ×10 times → Center (-0.14) was invisible → 0.00e+00.
+    // Now check every interior collocation point + explicit Center, fixed w to avoid 1/EMA deprioritization.
+    {
+      Real inv_n = 1.0 / static_cast<Real>(n_total_interior);
+      for (Index i = 0; i < n_total_interior; ++i) {
+        Real x = colloc.interior.at(i, 0);
+        Real y = colloc.interior.at(i, 1);
+        Real t = colloc.interior.at(i, 2);
+        auto raw = model_->forward_raw(x, y, t);
+        Real dp_h, ds_h; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, t, dp_h, ds_h);
+        Real sp = sh; Real dcds = ds_h;
+        if (use_idw_constraint_) {
+          auto [sc, ds] = constrain_s(x, y, sh);
+          sp = sc; dcds = ds * ds_h;
+        }
+        if (sp < 0.0) {
+          Real r = sp;
+          loss_sg_global += r * r * inv_n;
+          Real gs = w_sg_global * 2.0 * r * inv_n * dcds;
+          add_grad(x, y, t, 0.0, gs);
+          gnorm_bounds += gs*gs;
+        } else if (sp > 1.0) {
+          Real r = sp - 1.0;
+          loss_sg_global += r * r * inv_n;
+          Real gs = w_sg_global * 2.0 * r * inv_n * dcds;
+          add_grad(x, y, t, 0.0, gs);
+          gnorm_bounds += gs*gs;
+        }
+      }
+      // Explicit Center (0.5,0.5) at t_anchor — guarantees no-target node is monitored even if not sampled
+      {
+        Real x = 0.5, y = 0.5, t = t_anchor;
+        auto raw = model_->forward_raw(x, y, t);
+        Real dp_h, ds_h; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, t, dp_h, ds_h);
+        Real sp = sh; Real dcds = ds_h;
+        if (use_idw_constraint_) {
+          auto [sc, ds] = constrain_s(x, y, sh);
+          sp = sc; dcds = ds * ds_h;
+        }
+        if (sp < 0.0) {
+          Real r = sp;
+          loss_sg_global += r * r;
+          Real gs = w_sg_global * 2.0 * r * dcds;
+          add_grad(x, y, t, 0.0, gs);
+          gnorm_bounds += gs*gs;
+        } else if (sp > 1.0) {
+          Real r = sp - 1.0;
+          loss_sg_global += r * r;
+          Real gs = w_sg_global * 2.0 * r * dcds;
+          add_grad(x, y, t, 0.0, gs);
+          gnorm_bounds += gs*gs;
+        }
+      }
+    }
 
     // ── Global mass conservation constraint ─────────────────────────
     //
@@ -1039,6 +1103,7 @@ Index n_rar = static_cast<Index>(rar_points_.size());
                     + w_bc * loss_bc
                     + w_ic * loss_ic
                     + w_bounds * loss_bounds
+                    + w_sg_global * loss_sg_global
                     + w_well * loss_well
                     + lambda_mass_conservation_ * loss_mass
                     + lambda_anchor * loss_anchor;

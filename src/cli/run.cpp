@@ -128,8 +128,10 @@ int cmd_run(const ParsedArgs& args) {
   WeightRec last_w{};
   std::vector<LossRec> history;
   std::vector<WeightRec> whistory;
+  std::vector<Real> center_sg_history;
   history.reserve(static_cast<size_t>(ne));
   whistory.reserve(static_cast<size_t>(ne));
+  center_sg_history.reserve(static_cast<size_t>(ne));
   double train_start = term.elapsed_ms();
 
   solver.set_epoch_callback(
@@ -138,6 +140,14 @@ int cmd_run(const ParsedArgs& args) {
       history.push_back(last);
       term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot),
                     static_cast<double>(lg));
+      // Log Center Sg (no-target node) every epoch to verify [0,1] throughout
+      {
+        auto [p_c, sg_c] = solver.predict(0.5, 0.5, args.eval_time);
+        center_sg_history.push_back(sg_c);
+        if (sg_c < -1e-6 || sg_c > 1.0 + 1e-6) {
+          std::cerr << "__HAQL_CENTER_SG_VIOLATION__ epoch=" << ep << " sg_center=" << sg_c << " (outside [0,1])\n";
+        }
+      }
       // Debug experiments: freeze IDW / halve LR after N
       if (args.freeze_idw_after >= 0 && ep == args.freeze_idw_after) {
         std::cerr << "__HAQL_EXPERIMENT__ freeze_idw_after=" << args.freeze_idw_after << " disabling IDW at epoch " << ep << "\n";
@@ -192,7 +202,7 @@ int cmd_run(const ParsedArgs& args) {
   // Default: ~/.haql/history/<run_id>.json + /tmp/haql-last-run.json (for quick tail)
   // If --history-out is given, use that path; if --emit-history/--json/--verbose, also echo to stdout
   {
-    // Build JSON strings (history + weights) in memory
+    // Build JSON strings (history + weights + center) in memory
     std::ostringstream hist_os;
     hist_os << std::setprecision(15) << std::scientific << "[";
     for (size_t i = 0; i < history.size(); ++i) {
@@ -228,6 +238,15 @@ int cmd_run(const ParsedArgs& args) {
     w_os << "]";
     std::string weights_json = w_os.str();
 
+    std::ostringstream center_os;
+    center_os << std::setprecision(8) << std::scientific << "[";
+    for (size_t i = 0; i < center_sg_history.size(); ++i) {
+      if (i) center_os << ",";
+      center_os << "{\"epoch\":" << (i+1) << ",\"sg_center\":" << static_cast<double>(center_sg_history[i]) << "}";
+    }
+    center_os << "]";
+    std::string center_json = center_os.str();
+
     // Determine output path
     std::string out_path = args.history_out;
     if (out_path.empty()) {
@@ -255,7 +274,7 @@ int cmd_run(const ParsedArgs& args) {
       if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path());
       std::ofstream f(out_path, std::ios::trunc);
       if (!f) throw std::runtime_error("cannot open " + out_path);
-      f << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << "}\n";
+      f << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << ",\"center\":" << center_json << "}\n";
       f.close();
       if (!args.quiet) std::cout << "[haql] history written to " << out_path << "\n";
       else std::cerr << "[haql] history written to " << out_path << "\n";
@@ -264,7 +283,7 @@ int cmd_run(const ParsedArgs& args) {
         std::filesystem::path last_run("/tmp/haql-last-run.json");
         std::ofstream lf(last_run, std::ios::trunc);
         if (lf) {
-          lf << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << "}\n";
+          lf << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << ",\"center\":" << center_json << "}\n";
           lf.close();
         }
         // Also mirror to run's output dir if --output was given (e.g. field.csv -> field.history.json)
@@ -274,7 +293,7 @@ int cmd_run(const ParsedArgs& args) {
           if (hist_in_output != p) {
             std::ofstream of2(hist_in_output, std::ios::trunc);
             if (of2) {
-              of2 << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << "}\n";
+              of2 << "{\"history\":" << hist_json << ",\"weights\":" << weights_json << ",\"center\":" << center_json << "}\n";
               of2.close();
             }
           }
@@ -287,6 +306,7 @@ int cmd_run(const ParsedArgs& args) {
     if (args.emit_history) {
       std::cout << "__HAQL_HISTORY_JSON__ " << hist_json << "\n";
       std::cout << "__HAQL_WEIGHTS_JSON__ " << weights_json << "\n";
+      std::cout << "__HAQL_CENTER_SG_JSON__ " << center_json << "\n";
     }
   }
   term.phase_done();

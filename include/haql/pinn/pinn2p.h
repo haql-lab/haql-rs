@@ -46,6 +46,7 @@ private:
   std::vector<Index> shared_sizes_;
   std::vector<Index> p_sizes_;
   std::vector<Index> s_sizes_;
+  Real last_s_raw_ = 0.0; // for hard sigmoid [0,1] backward
 };
 
 /// Two-phase PINN solver with self-consistent physics.
