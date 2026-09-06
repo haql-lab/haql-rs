@@ -1334,7 +1334,46 @@ struct AiResult {
   bool cancelled = false;
   std::string text;
   std::string error;
+  int http_code = 0;     // parsed from response status line, 0 = unknown
+  int retry_after = 0;   // seconds from Retry-After header, 0 = absent
 };
+
+[[maybe_unused]] int http_code_of(const std::string& status_line) {
+  // "HTTP/1.1 429 ..." or "HTTP/2 429"
+  const std::string::size_type space = status_line.find(' ');
+  if (space == std::string::npos || space + 1 >= status_line.size()) {
+    return 0;
+  }
+  int code = 0;
+  try {
+    code = std::stoi(status_line.substr(space + 1));
+  } catch (...) {
+    return 0;
+  }
+  return (code >= 100 && code < 600) ? code : 0;
+}
+
+[[maybe_unused]] std::string http_hint(int code) {
+  switch (code) {
+    case 401:
+      return "invalid or expired API key — set a fresh one with /key";
+    case 403:
+      return "key lacks access to this model — check the provider dashboard";
+    case 404:
+      return "model or endpoint not found — run /model and pick again";
+    case 429:
+      return "rate limited — wait a minute and retry; free tiers cap "
+             "requests/tokens per day";
+    case 500:
+    case 502:
+    case 503:
+    case 504:
+    case 529:
+      return "provider-side error — retry shortly";
+    default:
+      return "";
+  }
+}
 
 void handle_sse_line(const std::string& line, std::string& answer,
                      const std::function<void(const std::string&)>& on_token) {
@@ -1470,6 +1509,7 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
   std::string pending;
   std::string answer;
   std::string status_line;  // last seen HTTP status line (via -D -)
+  int retry_after_secs = 0;
   char buf[4096];
   bool child_done = false;
   int child_status = 0;
@@ -1555,6 +1595,20 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
         }
         if (starts_with(line, "HTTP/")) {
           status_line = line;  // response headers (-D -), kept for errors
+        } else if (starts_with(line, "Retry-After:") ||
+                   starts_with(line, "retry-after:")) {
+          const std::string::size_type colon = line.find(':');
+          if (colon != std::string::npos) {
+            int secs = 0;
+            try {
+              secs = std::stoi(trim_ws(line.substr(colon + 1)));
+            } catch (...) {
+              secs = 0;
+            }
+            if (secs > 0) {
+              retry_after_secs = secs;
+            }
+          }
         }
         handle_sse_line(line, answer, on_token);
       }
@@ -1575,6 +1629,8 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
       child_status = status;
     }
   }
+  res.http_code = http_code_of(status_line);
+  res.retry_after = retry_after_secs;
   if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0 &&
       answer.empty()) {
     res.error = "curl exited with status " +
@@ -1590,12 +1646,16 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
     if (detail.size() > 300) {
       detail = detail.substr(0, 300) + "...";
     }
-    if (!status_line.empty()) {
-      res.error = "API request failed (" + status_line + ")";
+    if (res.http_code != 0) {
+      res.error =
+          "API request failed (HTTP " + std::to_string(res.http_code) + ")";
       if (!detail.empty()) {
         res.error += ": " + detail;
       }
-      res.error += "\n(often a retired model id — run /model and pick again)";
+      const std::string hint = http_hint(res.http_code);
+      if (!hint.empty()) {
+        res.error += "\n" + hint;
+      }
     } else if (detail.empty()) {
       res.error = "empty response from API (no body, no stream)";
     } else {
@@ -1605,6 +1665,38 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
   }
   res.ok = true;
   res.text = answer;
+  return res;
+}
+
+// Retry wrapper: 429/408/5xx get up to 3 attempts with backoff, honouring
+// Retry-After when the provider sends one.
+[[maybe_unused]] AiResult ai_stream_retry(
+    const std::string& api_key, const Provider& prov,
+    const std::vector<ChatMsg>& history,
+    const std::function<void(const std::string&)>& on_token,
+    const std::function<void()>& on_idle,
+    const std::function<void(const std::string&)>& on_notice,
+    bool watch_stdin) {
+  AiResult res;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    res = ai_stream(api_key, prov, history, on_token, on_idle, watch_stdin);
+    const bool retryable =
+        !res.ok && !res.cancelled &&
+        (res.http_code == 408 || res.http_code == 429 ||
+         res.http_code == 500 || res.http_code == 502 ||
+         res.http_code == 503 || res.http_code == 504 ||
+         res.http_code == 529);
+    if (!retryable || attempt == 2) {
+      return res;
+    }
+    int wait_s = (attempt == 0) ? 5 : 15;
+    if (res.retry_after > 0 && res.retry_after <= 60) {
+      wait_s = res.retry_after;
+    }
+    on_notice("rate limited (HTTP " + std::to_string(res.http_code) +
+              ") — retrying in " + std::to_string(wait_s) + "s…");
+    ::sleep(static_cast<unsigned int>(wait_s));
+  }
   return res;
 }
 
@@ -2733,7 +2825,7 @@ class Tui {
       spin_frame_ = 0;
       render();
       const AiResult res =
-          ai_stream(api_key_, prov, chat_history_,
+          ai_stream_retry(api_key_, prov, chat_history_,
                     [&](const std::string& delta) {
                       transcript_[live_idx].text += delta;
                       render();
@@ -2743,6 +2835,10 @@ class Tui {
                       if (transcript_[live_idx].text.empty()) {
                         render();
                       }
+                    },
+                    [&](const std::string& note) {
+                      push('s', note);
+                      render();
                     },
                     true);
       if (res.cancelled) {
@@ -3031,12 +3127,16 @@ void fallback_repl() {
       bool failed_turn = false;
       for (int round = 0; round < 3; ++round) {
         const AiResult res =
-            ai_stream(api_key, prov, history,
+            ai_stream_retry(api_key, prov, history,
                       [&](const std::string& delta) {
                         full += delta;
                         std::cout << delta << std::flush;
                       },
-                      []() {}, false);
+                      []() {},
+                      [](const std::string& note) {
+                        std::cout << "\n" << note << "\n" << std::flush;
+                      },
+                      false);
         std::cout << "\n" << std::flush;
         if (res.cancelled) {
           full += "\n[cancelled]";
