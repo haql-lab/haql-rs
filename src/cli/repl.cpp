@@ -560,6 +560,128 @@ struct Provider {
          "mistral, perplexity, fireworks, huggingface, nvidia";
 }
 
+// Persisted UI prefs (provider + model). The API key is NEVER stored here.
+[[maybe_unused]] std::string repl_config_path() {
+  const char* home = std::getenv("HOME");
+  const std::string home_str = (home != nullptr) ? home : ".";
+  return home_str + "/.local/share/haql/config";
+}
+
+[[maybe_unused]] void load_repl_config(std::string& provider_out,
+                                       std::string& model_out) {
+  provider_out.clear();
+  model_out.clear();
+  std::ifstream in(repl_config_path());
+  if (!in) {
+    return;
+  }
+  std::string line;
+  while (std::getline(in, line)) {
+    if (starts_with(line, "provider=")) {
+      provider_out = trim_ws(line.substr(9));
+    } else if (starts_with(line, "model=")) {
+      model_out = trim_ws(line.substr(6));
+    }
+  }
+}
+
+[[maybe_unused]] void save_repl_config(const std::string& provider,
+                                       const std::string& model) {
+  const std::string path = repl_config_path();
+  const std::string::size_type slash = path.find_last_of('/');
+  if (slash != std::string::npos) {
+    std::error_code dir_ec;
+    std::filesystem::create_directories(path.substr(0, slash), dir_ec);
+  }
+  std::ofstream out(path, std::ios::trunc);
+  if (!out) {
+    return;
+  }
+  out << "provider=" << provider << "\nmodel=" << model << "\n";
+}
+
+struct CatalogEntry {
+  const char* id;
+  const char* note;
+};
+
+// Curated model list per provider — the user picks, nothing is auto-chosen
+// beyond the catalog default (entry 1) when they never pick.
+[[maybe_unused]] std::vector<CatalogEntry> provider_models(
+    const std::string& pname) {
+  if (pname == "deepseek") {
+    return {{"deepseek-chat", "general"}, {"deepseek-reasoner", "reasoning"}};
+  }
+  if (pname == "openai") {
+    return {{"gpt-4o", "flagship"}, {"gpt-4o-mini", "cheap + fast"},
+            {"gpt-4.1", "newest"}, {"gpt-4.1-mini", "cheap"}};
+  }
+  if (pname == "anthropic") {
+    return {{"claude-sonnet-4-20250514", "flagship"},
+            {"claude-3-7-sonnet-20250219", "previous gen"},
+            {"claude-3-5-haiku-20241022", "cheap + fast"}};
+  }
+  if (pname == "openrouter") {
+    return {{"anthropic/claude-sonnet-4", "flagship"},
+            {"openai/gpt-4o", "flagship"},
+            {"deepseek/deepseek-chat", "cheap"},
+            {"meta-llama/llama-3.3-70b-instruct", "open"}};
+  }
+  if (pname == "groq") {
+    return {{"llama-3.3-70b-versatile", "flagship"},
+            {"llama-3.1-8b-instant", "fastest"},
+            {"deepseek-r1-distill-llama-70b", "reasoning"}};
+  }
+  if (pname == "xai") {
+    return {{"grok-3", "flagship"}, {"grok-3-mini", "cheap + fast"}};
+  }
+  if (pname == "gemini") {
+    return {{"gemini-2.0-flash", "flagship"},
+            {"gemini-1.5-pro", "previous gen"},
+            {"gemini-1.5-flash", "cheap"}};
+  }
+  if (pname == "mistral") {
+    return {{"mistral-large-latest", "flagship"},
+            {"mistral-small-latest", "cheap"},
+            {"codestral-latest", "code"}};
+  }
+  if (pname == "perplexity") {
+    return {{"sonar", "general"}, {"sonar-pro", "stronger"}};
+  }
+  if (pname == "fireworks") {
+    return {{"accounts/fireworks/models/llama-v3p1-70b-instruct", "flagship"},
+            {"accounts/fireworks/models/mixtral-8x7b-instruct", "moE"}};
+  }
+  if (pname == "huggingface") {
+    return {{"meta-llama/Llama-3.3-70B-Instruct", "flagship"},
+            {"Qwen/Qwen2.5-72B-Instruct", "strong"}};
+  }
+  if (pname == "nvidia") {
+    return {{"meta/llama-3.3-70b-instruct", "flagship"},
+            {"nvidia/llama-3.1-nemotron-70b-instruct", "tuned"}};
+  }
+  return {};
+}
+
+[[maybe_unused]] void apply_model_choice(const std::string& override_model,
+                                         Provider& prov) {
+  if (!override_model.empty()) {
+    prov.model = override_model;
+    return;
+  }
+  const char* menv = std::getenv("HAQL_MODEL");
+  if (menv != nullptr && *menv != '\0') {
+    prov.model = menv;
+    return;
+  }
+  std::string cfg_prov;
+  std::string cfg_model;
+  load_repl_config(cfg_prov, cfg_model);
+  if (!cfg_model.empty()) {
+    prov.model = cfg_model;
+  }
+}
+
 [[maybe_unused]] bool is_hex_str(const std::string& str) {
   if (str.empty()) {
     return false;
@@ -602,17 +724,16 @@ struct Provider {
       forced = trim_ws(penv);
     }
   }
+  if (forced.empty()) {
+    std::string cfg_prov;
+    std::string cfg_model_unused;
+    load_repl_config(cfg_prov, cfg_model_unused);
+    forced = cfg_prov;
+  }
   if (!forced.empty()) {
     Provider prov;
     if (provider_by_name(lower_of(forced), prov)) {
-      if (!override_model.empty()) {
-        prov.model = override_model;
-      } else {
-        const char* menv = std::getenv("HAQL_MODEL");
-        if (menv != nullptr && *menv != '\0') {
-          prov.model = menv;
-        }
-      }
+      apply_model_choice(override_model, prov);
       return prov;
     }
     return Provider{"unknown(" + forced + ")", "", "", false};
@@ -662,14 +783,7 @@ struct Provider {
   if (!matched) {
     return Provider{"unknown", "", "", false};
   }
-  if (!override_model.empty()) {
-    prov.model = override_model;
-  } else {
-    const char* menv = std::getenv("HAQL_MODEL");
-    if (menv != nullptr && *menv != '\0') {
-      prov.model = menv;
-    }
-  }
+  apply_model_choice(override_model, prov);
   return prov;
 }
 
@@ -1025,7 +1139,7 @@ struct ChatMsg {
     "  /status           model + license status\n"
     "  /license [key]    show HWID / paste HAQL1. key\n"
     "  /hwid             print this machine HWID\n"
-    "  /model [name]     show or override AI model (session)\n"
+    "  /model [n|id|auto]  pick chat model — list when empty\n"
     "  /provider [name]  show or set AI provider (auto-detected from key)\n"
     "  /key [value]      show API key status or set for session\n"
     "  /rag              list reference docs\n"
@@ -1573,18 +1687,23 @@ class Tui {
   }
 
   std::string model_name() const {
-    if (api_key_.empty() && provider_override_.empty()) {
-      return "no-key";
-    }
     const Provider prov =
         detect_provider(api_key_, model_override_, provider_override_);
+    std::string shown;
+    if (api_key_.empty() && prov.url.empty() && prov.name == "unknown") {
+      return "no-key";
+    }
     if (prov.url.empty()) {
-      return prov.name + " — /provider to set";
+      shown = prov.name + " — /provider to set";
+    } else if (!model_override_.empty()) {
+      shown = model_override_;
+    } else {
+      shown = prov.model;
     }
-    if (!model_override_.empty()) {
-      return model_override_;
+    if (shown.size() > 30) {
+      shown = shown.substr(0, 27) + "...";
     }
-    return prov.model;
+    return shown;
   }
 
   // — rendering —
@@ -2249,12 +2368,68 @@ class Tui {
       return false;
     }
     if (cmd == "/model") {
-      if (tail.empty()) {
-        push('s', "model: " + model_name());
-      } else {
-        model_override_ = tail;
-        push('s', "model set to " + model_override_ + " (session only)");
+      const Provider cur =
+          detect_provider(api_key_, model_override_, provider_override_);
+      if (cur.url.empty()) {
+        push('e', "set a provider first: /provider <name>\nknown: " +
+                      provider_list());
+        return false;
       }
+      const std::vector<CatalogEntry> cat = provider_models(cur.name);
+      const std::string effective =
+          model_override_.empty() ? cur.model : model_override_;
+      if (tail.empty()) {
+        std::string msg = "provider: " + cur.name + "\nmodels:\n";
+        for (std::size_t idx = 0; idx < cat.size(); ++idx) {
+          msg += "  " + std::to_string(idx + 1) + ". " + cat[idx].id + " — " +
+                 cat[idx].note +
+                 (effective == cat[idx].id ? "  [current]\n" : "\n");
+        }
+        if (cat.empty()) {
+          msg += "  (custom provider — any model id accepted)\n";
+        }
+        msg += "select: /model <number|id> · back to default: /model auto";
+        push('s', msg);
+        return false;
+      }
+      if (lower_of(tail) == "auto") {
+        model_override_.clear();
+        save_repl_config(provider_override_, "");
+        push('s', "model back to default (" + cur.model + ")");
+        return false;
+      }
+      bool numeric = !tail.empty();
+      for (char ch : tail) {
+        if (ch < '0' || ch > '9') {
+          numeric = false;
+        }
+      }
+      std::string pick;
+      if (numeric) {
+        const std::size_t num =
+            static_cast<std::size_t>(std::stoul(tail));
+        if (num >= 1 && num <= cat.size()) {
+          pick = cat[num - 1].id;
+        }
+      } else {
+        for (const CatalogEntry& item : cat) {
+          if (lower_of(item.id) == lower_of(tail)) {
+            pick = item.id;
+            break;
+          }
+        }
+        if (pick.empty()) {
+          pick = tail;  // custom endpoint/model id, accepted as-is
+        }
+      }
+      if (pick.empty()) {
+        push('e', "no model #" + tail + " (1-" + std::to_string(cat.size()) +
+                      ")");
+        return false;
+      }
+      model_override_ = pick;
+      save_repl_config(provider_override_, pick);
+      push('s', "model set to " + pick + " (saved)");
       return false;
     }
     if (cmd == "/provider") {
@@ -2270,8 +2445,11 @@ class Tui {
         Provider prov;
         if (provider_by_name(lower_of(tail), prov)) {
           provider_override_ = lower_of(tail);
+          model_override_.clear();  // old model id may not exist here
+          save_repl_config(provider_override_, "");
           push('s', "provider set to " + provider_override_ + " (" +
-                        prov.url + ", session only)");
+                        prov.url + ") — model reset to default, pick with "
+                                   "/model (saved)");
         } else {
           push('e', "unknown provider: " + tail +
                         "\nknown: " + provider_list());
@@ -2516,17 +2694,66 @@ void fallback_repl() {
     }
     if (starts_with(input, "/model")) {
       const std::string tail = trim_ws(input.substr(6));
-      if (tail.empty()) {
-        const Provider cur =
-            detect_provider(api_key, model_override, provider_override);
-        std::cout << "model: "
-                  << (cur.url.empty() ? cur.name + " — /provider to set"
-                                      : cur.model)
-                  << "\n";
-      } else {
-        model_override = tail;
-        std::cout << "model set to " << model_override << " (session)\n";
+      const Provider cur =
+          detect_provider(api_key, model_override, provider_override);
+      if (cur.url.empty()) {
+        std::cout << "set a provider first: /provider <name>\nknown: "
+                  << provider_list() << "\n";
+        continue;
       }
+      const std::vector<CatalogEntry> cat = provider_models(cur.name);
+      const std::string effective =
+          model_override.empty() ? cur.model : model_override;
+      if (tail.empty()) {
+        std::cout << "provider: " << cur.name << "\nmodels:\n";
+        for (std::size_t idx = 0; idx < cat.size(); ++idx) {
+          std::cout << "  " << (idx + 1) << ". " << cat[idx].id << " — "
+                    << cat[idx].note
+                    << (effective == cat[idx].id ? "  [current]\n" : "\n");
+        }
+        if (cat.empty()) {
+          std::cout << "  (custom provider — any model id accepted)\n";
+        }
+        std::cout << "select: /model <number|id> · back to default: /model "
+                     "auto\n";
+        continue;
+      }
+      if (lower_of(tail) == "auto") {
+        model_override.clear();
+        save_repl_config(provider_override, "");
+        std::cout << "model back to default (" << cur.model << ")\n";
+        continue;
+      }
+      bool numeric = !tail.empty();
+      for (char ch : tail) {
+        if (ch < '0' || ch > '9') {
+          numeric = false;
+        }
+      }
+      std::string pick;
+      if (numeric) {
+        const std::size_t num = static_cast<std::size_t>(std::stoul(tail));
+        if (num >= 1 && num <= cat.size()) {
+          pick = cat[num - 1].id;
+        }
+      } else {
+        for (const CatalogEntry& item : cat) {
+          if (lower_of(item.id) == lower_of(tail)) {
+            pick = item.id;
+            break;
+          }
+        }
+        if (pick.empty()) {
+          pick = tail;
+        }
+      }
+      if (pick.empty()) {
+        std::cout << "no model #" << tail << " (1-" << cat.size() << ")\n";
+        continue;
+      }
+      model_override = pick;
+      save_repl_config(provider_override, pick);
+      std::cout << "model set to " << pick << " (saved)\n";
       continue;
     }
     if (starts_with(input, "/provider")) {
@@ -2541,7 +2768,10 @@ void fallback_repl() {
         Provider named;
         if (provider_by_name(lower_of(tail), named)) {
           provider_override = lower_of(tail);
-          std::cout << "provider set to " << provider_override << " (session)\n";
+          model_override.clear();
+          save_repl_config(provider_override, "");
+          std::cout << "provider set to " << provider_override
+                    << " — model reset to default, pick with /model (saved)\n";
         } else {
           std::cout << "unknown provider: " << tail
                     << "\nknown: " + provider_list() + "\n";
