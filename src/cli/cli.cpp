@@ -348,7 +348,7 @@ void print_usage(const char* prog, Command cmd) {
   }
   if (cmd == Command::CHAT) {
     std::cerr << "Usage: " << prog << " chat\n\n"
-              << "Start an interactive AI reservoir engineering assistant.\n\n"
+              << "Start the full-screen chat TUI (same as bare `" << prog << "`).\n\n"
               << "Requires only:\n"
               << "  export HAQL_API_KEY=sk-ant-...   (Anthropic)\n"
               << "  export HAQL_API_KEY=sk-...       (OpenAI)\n"
@@ -356,15 +356,16 @@ void print_usage(const char* prog, Command cmd) {
               << "  export HAQL_API_KEY=gsk_...      (Groq)\n\n"
               << "Provider is auto-detected from the key prefix.\n\n"
               << "Commands in chat:\n"
+              << "  /run /predict /validate /status  Run locally in place\n"
+              << "  /license  Add license key (HAQL1.)\n"
               << "  /exit     Quit\n"
-              << "  /clear    Clear conversation\n"
-              << "  /license  Add license key (HAQL1.)\n";
+              << "  /clear    Clear transcript\n";
     return;
   }
 
   std::cerr << "Usage: " << prog << " [command] [options]\n\n"
-            << "Default (no args): welcome + Device ID + license activation (Claude Code-style)\n"
-            << "  Just run `" << prog << "` — shows banner, auto-detected HWID, and paste prompt\n\n"
+            << "Default (no args): full-screen chat TUI (opencode-style)\n"
+            << "  Just run `" << prog << "` — transcript + input box, /help inside\n\n"
             << "Commands:\n"
             << "  run         Train and evaluate two-phase PINN\n"
             << "  validate    Run validation benchmarks\n"

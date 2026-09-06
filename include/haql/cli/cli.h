@@ -71,6 +71,7 @@ struct ParsedArgs {
 ParsedArgs parse_args(int argc, char* argv[]);
 void print_usage(const char* prog, Command cmd);
 int cmd_chat();
+int cmd_repl();
 int cmd_license(const ParsedArgs& args);
 int cmd_onboard();
 

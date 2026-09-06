@@ -4,6 +4,7 @@
 
 #include "haql/cli/cli.h"
 #include "haql/cli/predict.h"
+#include "haql/cli/repl.h"
 #include "haql/cli/run.h"
 #include "haql/cli/status.h"
 #include "haql/cli/terminal.h"
@@ -73,7 +74,10 @@ int main(int argc, char* argv[]) {
 
     switch (args.cmd) {
     case haql::Command::NONE:
-      return haql::cmd_onboard();
+      // Bare `haql-rs` drops into the full-screen chat TUI (opencode-style).
+      // Licensing is enforced per-action inside the REPL (/run, chat, ...).
+      try { return haql::cmd_repl(); }
+      catch (const std::exception& e) { std::cerr << "[haql] repl failed: " << e.what() << "\n"; return 1; }
     case haql::Command::RUN:
       if (!license_gate("run")) return 77;
       try { return haql::cmd_run(args); }
@@ -86,11 +90,8 @@ int main(int argc, char* argv[]) {
       try { return haql::cmd_predict(args); }
       catch (const std::exception& e) { std::cerr << "[haql] predict failed: " << e.what() << "\n"; return 1; }
     case haql::Command::CHAT:
-      if (!license_gate("chat")) {
-        std::cerr << "Tip: run `haql-rs license` to paste your HAQL1. key, or `haql-rs license --hwid` to get HWID.\n";
-        return 77;
-      }
-      try { return haql::cmd_chat(); }
+      // Full-screen chat TUI; the REPL gates AI/sim behind the license itself.
+      try { return haql::cmd_repl(); }
       catch (const std::exception& e) { std::cerr << "[haql] chat failed: " << e.what() << "\n"; return 1; }
     case haql::Command::STATUS:
       try { return haql::cmd_status(args); }
@@ -99,7 +100,8 @@ int main(int argc, char* argv[]) {
       try { return haql::cmd_license(args); }
       catch (const std::exception& e) { std::cerr << "[haql] license failed: " << e.what() << "\n"; return 1; }
     default:
-      return haql::cmd_onboard();
+      try { return haql::cmd_repl(); }
+      catch (const std::exception& e) { std::cerr << "[haql] repl failed: " << e.what() << "\n"; return 1; }
     }
   } catch (const std::exception& e) {
     std::cerr << "[haql] fatal: " << e.what() << "\n";

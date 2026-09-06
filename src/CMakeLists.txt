@@ -29,6 +29,7 @@ set(HAQL_SOURCES
   cli/status.cpp
   cli/license_cli.cpp
   cli/onboard.cpp
+  cli/repl.cpp
 )
 
 set(HAQL_HEADERS
@@ -56,6 +57,7 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/cli/cli.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/terminal.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/run.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/repl.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/predict.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/validate.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/status.h
@@ -99,6 +101,17 @@ else()
   if(MINGW)
     # GCC 9 (mingw) enables extra diagnostics clang 16 does not
     target_compile_options(haql_core PRIVATE -Wno-type-limits -Wno-shadow)
+  endif()
+endif()
+
+# No PINN/autograd dependencies — one-directional, reusable by haql-rs run, web API, etc.
+)
+)
+
+# This is PUBLIC so benchmarks transitively link schema and resolve symbols
+if(MSVC)
+else()
+  if(MINGW)
   endif()
 endif()
 

@@ -1,0 +1,2448 @@
+/// haql-rs interactive chat TUI — opencode / claude-code style.
+///
+/// Zero-dependency: ANSI escapes + POSIX termios only. No ncurses/readline.
+/// TTY      -> alternate screen, transcript + hint bar + input box.
+/// Non-TTY  -> plain line loop (pipes / CI keep working).
+/// _WIN32   -> plain line loop (no termios).
+
+#include "haql/cli/repl.h"
+
+#include "haql/cli/cli.h"
+#include "haql/cli/predict.h"
+#include "haql/cli/run.h"
+#include "haql/cli/status.h"
+#include "haql/cli/validate.h"
+#include "haql/license/license.h"
+#include "haql/license/pubkey.h"
+
+#include <algorithm>
+#include <cerrno>
+#include <chrono>
+#include <csignal>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iostream>
+#include <optional>
+#include <sstream>
+#include <string>
+#include <utility>
+#include <vector>
+
+#if defined(_WIN32)
+#include <io.h>
+#else
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
+
+namespace haql {
+namespace {
+
+// ── ANSI ────────────────────────────────────────────────────────────────
+[[maybe_unused]] constexpr const char* kReset = "\033[0m";
+[[maybe_unused]] constexpr const char* kBold = "\033[1m";
+[[maybe_unused]] constexpr const char* kDim = "\033[2m";
+[[maybe_unused]] constexpr const char* kMagenta = "\033[35m";
+[[maybe_unused]] constexpr const char* kBoldMagenta = "\033[1;35m";
+[[maybe_unused]] constexpr const char* kGreen = "\033[32m";
+[[maybe_unused]] constexpr const char* kYellow = "\033[33m";
+[[maybe_unused]] constexpr const char* kRed = "\033[31m";
+[[maybe_unused]] constexpr const char* kCyan = "\033[36m";
+[[maybe_unused]] constexpr const char* kAltOn = "\033[?1049h\033[H";
+[[maybe_unused]] constexpr const char* kAltOff = "\033[?1049l";
+
+// ── Small helpers ───────────────────────────────────────────────────────
+[[maybe_unused]] std::string trim_ws(const std::string& str) {
+  const std::string::size_type first = str.find_first_not_of(" \t\r\n");
+  if (first == std::string::npos) {
+    return "";
+  }
+  const std::string::size_type last = str.find_last_not_of(" \t\r\n");
+  return str.substr(first, last - first + 1);
+}
+
+[[maybe_unused]] bool starts_with(const std::string& str,
+                                  const std::string& prefix) {
+  return str.size() >= prefix.size() &&
+         str.compare(0, prefix.size(), prefix) == 0;
+}
+
+// Visible width ignoring CSI sequences (SGR etc).
+[[maybe_unused]] std::size_t visible_len(const std::string& str) {
+  std::size_t width = 0;
+  std::size_t pos = 0;
+  while (pos < str.size()) {
+    const unsigned char ch = static_cast<unsigned char>(str[pos]);
+    if (ch == 0x1BU && pos + 1 < str.size() && str[pos + 1] == '[') {
+      pos += 2;
+      while (pos < str.size()) {
+        const unsigned char mid = static_cast<unsigned char>(str[pos]);
+        ++pos;
+        if (mid >= 0x40U && mid <= 0x7EU) {
+          break;
+        }
+      }
+      continue;
+    }
+    // Skip UTF-8 continuation bytes for width purposes.
+    if ((ch & 0xC0U) != 0x80U) {
+      ++width;
+    }
+    ++pos;
+  }
+  return width;
+}
+
+[[maybe_unused]] bool is_word_char(char ch) {
+  return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+         (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.' ||
+         ch == '/';
+}
+
+// Greedy word wrap of plain text (no ANSI inside) to `width` columns.
+[[maybe_unused]] std::vector<std::string> wrap_plain(
+    const std::string& text, std::size_t width) {
+  if (width < 20) {
+    width = 20;
+  }
+  std::vector<std::string> out;
+  // Split on explicit newlines first.
+  std::vector<std::string> logical;
+  {
+    std::string::size_type scan = 0;
+    while (true) {
+      const std::string::size_type nl = text.find('\n', scan);
+      if (nl == std::string::npos) {
+        logical.push_back(text.substr(scan));
+        break;
+      }
+      logical.push_back(text.substr(scan, nl - scan));
+      scan = nl + 1;
+    }
+  }
+  for (const std::string& para : logical) {
+    if (para.empty()) {
+      out.emplace_back("");
+      continue;
+    }
+    std::string::size_type word_begin = 0;
+    std::string cur;
+    while (true) {
+      std::string::size_type word_end = para.find(' ', word_begin);
+      if (word_end == std::string::npos) {
+        word_end = para.size();
+      }
+      const std::string word = para.substr(word_begin, word_end - word_begin);
+      if (cur.empty()) {
+        if (word.size() <= width) {
+          cur = word;
+        } else {
+          // Hard-split an overlong word (UTF-8 safe).
+          std::string::size_type cut = 0;
+          while (cut < word.size()) {
+            std::string::size_type next = cut + width;
+            if (next >= word.size()) {
+              cur = word.substr(cut);
+              break;
+            }
+            while (next > cut &&
+                   (static_cast<unsigned char>(word[next]) & 0xC0U) == 0x80U) {
+              --next;
+            }
+            if (next == cut) {
+              next = cut + width;  // degenerate, accept split
+            }
+            out.push_back(word.substr(cut, next - cut));
+            cut = next;
+          }
+        }
+      } else if (cur.size() + 1 + word.size() <= width) {
+        cur += " ";
+        cur += word;
+      } else {
+        out.push_back(cur);
+        cur.clear();
+        if (word.size() <= width) {
+          cur = word;
+        } else {
+          std::string::size_type cut = 0;
+          while (cut < word.size()) {
+            std::string::size_type next = cut + width;
+            if (next >= word.size()) {
+              cur = word.substr(cut);
+              break;
+            }
+            while (next > cut &&
+                   (static_cast<unsigned char>(word[next]) & 0xC0U) == 0x80U) {
+              --next;
+            }
+            if (next == cut) {
+              next = cut + width;
+            }
+            out.push_back(word.substr(cut, next - cut));
+            cut = next;
+          }
+        }
+      }
+      if (word_end == para.size()) {
+        break;
+      }
+      word_begin = word_end + 1;
+    }
+    out.push_back(cur);
+  }
+  return out;
+}
+
+// Split `!run`-style tail into argv tokens, honouring '...' and "...".
+[[maybe_unused]] std::vector<std::string> tokenize(const std::string& tail) {
+  std::vector<std::string> toks;
+  std::string cur;
+  bool in_single = false;
+  bool in_double = false;
+  bool have = false;
+  for (std::string::size_type idx = 0; idx < tail.size(); ++idx) {
+    const char ch = tail[idx];
+    if (in_single) {
+      if (ch == '\'') {
+        in_single = false;
+      } else {
+        cur += ch;
+        have = true;
+      }
+    } else if (in_double) {
+      if (ch == '"') {
+        in_double = false;
+      } else if (ch == '\\' && idx + 1 < tail.size()) {
+        ++idx;
+        cur += tail[idx];
+        have = true;
+      } else {
+        cur += ch;
+        have = true;
+      }
+    } else if (ch == '\'') {
+      in_single = true;
+      have = true;
+    } else if (ch == '"') {
+      in_double = true;
+      have = true;
+    } else if (ch == ' ' || ch == '\t') {
+      if (have) {
+        toks.push_back(cur);
+        cur.clear();
+        have = false;
+      }
+    } else if (ch == '\\' && idx + 1 < tail.size()) {
+      ++idx;
+      cur += tail[idx];
+      have = true;
+    } else {
+      cur += ch;
+      have = true;
+    }
+  }
+  if (have) {
+    toks.push_back(cur);
+  }
+  return toks;
+}
+
+[[maybe_unused]] std::string json_escape(const std::string& str) {
+  std::string out;
+  out.reserve(str.size() + 8);
+  for (char raw : str) {
+    const unsigned char ch = static_cast<unsigned char>(raw);
+    switch (ch) {
+      case '"':
+        out += "\\\"";
+        break;
+      case '\\':
+        out += "\\\\";
+        break;
+      case '\b':
+        out += "\\b";
+        break;
+      case '\f':
+        out += "\\f";
+        break;
+      case '\n':
+        out += "\\n";
+        break;
+      case '\r':
+        out += "\\r";
+        break;
+      case '\t':
+        out += "\\t";
+        break;
+      default:
+        if (ch < 0x20U) {
+          char buf[8];
+          std::snprintf(buf, sizeof(buf), "\\u%04x",
+                        static_cast<unsigned int>(ch));
+          out += buf;
+        } else {
+          out += raw;
+        }
+        break;
+    }
+  }
+  return out;
+}
+
+[[maybe_unused]] void encode_utf8(std::string& out, unsigned int code) {
+  if (code < 0x80U) {
+    out += static_cast<char>(code);
+  } else if (code < 0x800U) {
+    out += static_cast<char>(0xC0U | (code >> 6U));
+    out += static_cast<char>(0x80U | (code & 0x3FU));
+  } else {
+    out += static_cast<char>(0xE0U | (code >> 12U));
+    out += static_cast<char>(0x80U | ((code >> 6U) & 0x3FU));
+    out += static_cast<char>(0x80U | (code & 0x3FU));
+  }
+}
+
+[[maybe_unused]] unsigned int hex_val(char ch) {
+  if (ch >= '0' && ch <= '9') {
+    return static_cast<unsigned int>(ch - '0');
+  }
+  if (ch >= 'a' && ch <= 'f') {
+    return static_cast<unsigned int>(ch - 'a' + 10);
+  }
+  if (ch >= 'A' && ch <= 'F') {
+    return static_cast<unsigned int>(ch - 'A' + 10);
+  }
+  return 0;
+}
+
+// Extract `"key": "string"` (unescaped) or nullopt when null/absent.
+[[maybe_unused]] std::optional<std::string> extract_json_string(
+    const std::string& payload, const std::string& key) {
+  const std::string needle = "\"" + key + "\"";
+  const std::string::size_type found = payload.find(needle);
+  if (found == std::string::npos) {
+    return std::nullopt;
+  }
+  std::string::size_type pos = found + needle.size();
+  while (pos < payload.size() &&
+         (payload[pos] == ' ' || payload[pos] == '\t' || payload[pos] == '\r' ||
+          payload[pos] == '\n')) {
+    ++pos;
+  }
+  if (pos >= payload.size() || payload[pos] != ':') {
+    return std::nullopt;
+  }
+  ++pos;
+  while (pos < payload.size() &&
+         (payload[pos] == ' ' || payload[pos] == '\t' || payload[pos] == '\r' ||
+          payload[pos] == '\n')) {
+    ++pos;
+  }
+  if (pos >= payload.size()) {
+    return std::nullopt;
+  }
+  if (payload.compare(pos, 4, "null") == 0) {
+    return std::nullopt;
+  }
+  if (payload[pos] != '"') {
+    return std::nullopt;
+  }
+  ++pos;
+  std::string out;
+  while (pos < payload.size()) {
+    const char ch = payload[pos];
+    if (ch == '"') {
+      return out;
+    }
+    if (ch != '\\' || pos + 1 >= payload.size()) {
+      out += ch;
+      ++pos;
+      continue;
+    }
+    const char esc = payload[pos + 1];
+    switch (esc) {
+      case '"':
+        out += '"';
+        pos += 2;
+        break;
+      case '\\':
+        out += '\\';
+        pos += 2;
+        break;
+      case '/':
+        out += '/';
+        pos += 2;
+        break;
+      case 'b':
+        out += '\b';
+        pos += 2;
+        break;
+      case 'f':
+        out += '\f';
+        pos += 2;
+        break;
+      case 'n':
+        out += '\n';
+        pos += 2;
+        break;
+      case 'r':
+        out += '\r';
+        pos += 2;
+        break;
+      case 't':
+        out += '\t';
+        pos += 2;
+        break;
+      case 'u':
+        if (pos + 5 < payload.size()) {
+          const unsigned int code =
+              (hex_val(payload[pos + 2]) << 12U) |
+              (hex_val(payload[pos + 3]) << 8U) |
+              (hex_val(payload[pos + 4]) << 4U) | hex_val(payload[pos + 5]);
+          encode_utf8(out, code);
+          pos += 6;
+        } else {
+          return out;
+        }
+        break;
+      default:
+        out += esc;
+        pos += 2;
+        break;
+    }
+  }
+  return out;
+}
+
+// ── License helpers ─────────────────────────────────────────────────────
+[[maybe_unused]] std::vector<unsigned char> license_pubkey() {
+  return std::vector<unsigned char>(kHaqlLicensePubKey,
+                                    kHaqlLicensePubKey + 32);
+}
+
+[[maybe_unused]] bool licensed_ok(std::string& detail_out,
+                                  std::string& hwid_out) {
+  hwid_out = license::get_hwid();
+  const license::LicenseResult res =
+      license::validate_customer_license(license_pubkey());
+  detail_out = res.detail;
+  return res.status == license::LicenseStatus::Valid;
+}
+
+[[maybe_unused]] bool save_license_key(const std::string& key,
+                                       std::string& msg_out) {
+  const license::LicenseResult verified =
+      license::validate_license(key, license_pubkey());
+  if (verified.status != license::LicenseStatus::Valid) {
+    msg_out = "License invalid: " + verified.detail;
+    return false;
+  }
+  const char* home = std::getenv("HOME");
+  const std::string home_str = (home != nullptr) ? home : ".";
+  const std::string dir = home_str + "/.haql";
+  std::error_code dir_ec;
+  std::filesystem::create_directories(dir, dir_ec);
+  if (dir_ec) {
+    msg_out = "Cannot create " + dir + ": " + dir_ec.message();
+    return false;
+  }
+  const std::string path = dir + "/license.key";
+  std::ofstream out(path, std::ios::trunc);
+  if (!out) {
+    msg_out = "Cannot write " + path;
+    return false;
+  }
+  out << key << "\n";
+  out.close();
+#if !defined(_WIN32)
+  ::chmod(path.c_str(), 0600);
+#endif
+  msg_out = "Activated — " + verified.detail + " (saved to " + path + ")";
+  return true;
+}
+
+// ── AI provider ─────────────────────────────────────────────────────────
+struct Provider {
+  std::string url;
+  std::string model;
+  bool anthropic = true;
+};
+
+[[maybe_unused]] Provider detect_provider(const std::string& key,
+                                          const std::string& override_model) {
+  Provider prov;
+  if (starts_with(key, "sk-ant-")) {
+    prov.url = "https://api.anthropic.com/v1/messages";
+    prov.model = "claude-sonnet-4-20250514";
+    prov.anthropic = true;
+  } else if (starts_with(key, "sk-or-")) {
+    prov.url = "https://openrouter.ai/api/v1/chat/completions";
+    prov.model = "anthropic/claude-sonnet-4";
+    prov.anthropic = false;
+  } else if (starts_with(key, "gsk_")) {
+    prov.url = "https://api.groq.com/openai/v1/chat/completions";
+    prov.model = "llama-3.3-70b-versatile";
+    prov.anthropic = false;
+  } else {
+    prov.url = "https://api.openai.com/v1/chat/completions";
+    prov.model = "gpt-4o";
+    prov.anthropic = false;
+  }
+  if (!override_model.empty()) {
+    prov.model = override_model;
+  }
+  return prov;
+}
+
+[[maybe_unused]] const char* kSystemPrompt =
+    "You are haql, a PINN reservoir simulation assistant inside haql-rs. "
+    "2D two-phase oil-gas, SPE-1 benchmark matches FDM (4801/3840 psi). "
+    "Slash commands (!read, !run, /run, /predict, /validate, /status) run "
+    "locally; answer briefly and directly, no fluff.";
+
+struct ChatMsg {
+  std::string role;  // "user" | "assistant"
+  std::string content;
+};
+
+[[maybe_unused]] std::string history_path() {
+  const char* home = std::getenv("HOME");
+  const std::string home_str = (home != nullptr) ? home : ".";
+  return home_str + "/.local/share/haql/history.json";
+}
+
+[[maybe_unused]] std::vector<ChatMsg> load_chat_history() {
+  std::vector<ChatMsg> msgs;
+  std::ifstream in(history_path());
+  if (!in) {
+    return msgs;
+  }
+  std::ostringstream buf;
+  buf << in.rdbuf();
+  const std::string text = buf.str();
+  if (text.size() > 1024U * 1024U) {
+    return msgs;
+  }
+  std::string::size_type scan = 0;
+  while (scan < text.size() && msgs.size() < 100) {
+    const std::string::size_type role_key = text.find("\"role\"", scan);
+    if (role_key == std::string::npos) {
+      break;
+    }
+    const std::string::size_type role_colon = text.find(':', role_key);
+    if (role_colon == std::string::npos) {
+      break;
+    }
+    const std::string::size_type role_open = text.find('"', role_colon);
+    if (role_open == std::string::npos) {
+      break;
+    }
+    const std::string::size_type role_close = text.find('"', role_open + 1);
+    if (role_close == std::string::npos) {
+      break;
+    }
+    const std::string role =
+        text.substr(role_open + 1, role_close - role_open - 1);
+    const std::string::size_type content_key =
+        text.find("\"content\"", role_close);
+    if (content_key == std::string::npos) {
+      break;
+    }
+    const std::string::size_type content_colon = text.find(':', content_key);
+    if (content_colon == std::string::npos) {
+      break;
+    }
+    std::string::size_type val = content_colon + 1;
+    while (val < text.size() &&
+           (text[val] == ' ' || text[val] == '\t' || text[val] == '\r' ||
+            text[val] == '\n')) {
+      ++val;
+    }
+    if (val >= text.size() || text[val] != '"') {
+      scan = content_colon + 1;
+      continue;
+    }
+    ++val;
+    std::string content;
+    bool closed = false;
+    while (val < text.size()) {
+      const char ch = text[val];
+      if (ch == '"') {
+        closed = true;
+        ++val;
+        break;
+      }
+      if (ch == '\\' && val + 1 < text.size()) {
+        const char esc = text[val + 1];
+        if (esc == 'n') {
+          content += '\n';
+        } else if (esc == 't') {
+          content += '\t';
+        } else if (esc == 'r') {
+          content += '\r';
+        } else {
+          content += esc;
+        }
+        val += 2;
+        continue;
+      }
+      content += ch;
+      ++val;
+    }
+    if (!closed) {
+      break;
+    }
+    if (role == "user" || role == "assistant") {
+      msgs.push_back(ChatMsg{role, content});
+    }
+    scan = val;
+  }
+  return msgs;
+}
+
+[[maybe_unused]] void save_chat_history(const std::vector<ChatMsg>& msgs) {
+  const std::string path = history_path();
+  const std::string::size_type slash = path.find_last_of('/');
+  if (slash != std::string::npos) {
+    std::error_code dir_ec;
+    std::filesystem::create_directories(path.substr(0, slash), dir_ec);
+  }
+  std::ofstream out(path, std::ios::trunc);
+  if (!out) {
+    return;
+  }
+  out << "[";
+  const std::size_t keep_from =
+      (msgs.size() > 100) ? (msgs.size() - 100) : static_cast<std::size_t>(0);
+  bool first = true;
+  for (std::size_t idx = keep_from; idx < msgs.size(); ++idx) {
+    if (!first) {
+      out << ",";
+    }
+    first = false;
+    out << "{\"role\":\"" << msgs[idx].role << "\",\"content\":\""
+        << json_escape(msgs[idx].content) << "\"}";
+  }
+  out << "]\n";
+}
+
+// ── RAG ─────────────────────────────────────────────────────────────────
+[[maybe_unused]] const char* kRagPairs[][2] = {
+    {"porosity", "01_petrophysics.md"},
+    {"permeability", "01_petrophysics.md"},
+    {"saturation", "01_petrophysics.md"},
+    {"capillary", "01_petrophysics.md"},
+    {"wettability", "01_petrophysics.md"},
+    {"archie", "01_petrophysics.md"},
+    {"petrophysic", "01_petrophysics.md"},
+    {"resistivity", "01_petrophysics.md"},
+    {"deposition", "02_reservoir_geology.md"},
+    {"sandstone", "02_reservoir_geology.md"},
+    {"carbonate", "02_reservoir_geology.md"},
+    {"facies", "02_reservoir_geology.md"},
+    {"stratigraph", "02_reservoir_geology.md"},
+    {"unconformity", "02_reservoir_geology.md"},
+    {"turbidite", "02_reservoir_geology.md"},
+    {"source rock", "08_basin_petroleum_systems.md"},
+    {"kerogen", "08_basin_petroleum_systems.md"},
+    {"matur", "08_basin_petroleum_systems.md"},
+    {"vitrinite", "08_basin_petroleum_systems.md"},
+    {"basin", "08_basin_petroleum_systems.md"},
+    {"migration", "08_basin_petroleum_systems.md"},
+    {"seismic", "03_seismic_interpretation.md"},
+    {"avo", "03_seismic_interpretation.md"},
+    {"inversion", "03_seismic_interpretation.md"},
+    {"impedance", "03_seismic_interpretation.md"},
+    {"wavelet", "03_seismic_interpretation.md"},
+    {"well log", "04_well_logging.md"},
+    {"gamma ray", "04_well_logging.md"},
+    {"nmr", "04_well_logging.md"},
+    {"sonic", "04_well_logging.md"},
+    {"density log", "04_well_logging.md"},
+    {"formation test", "04_well_logging.md"},
+    {"geomechan", "05_geomechanics.md"},
+    {"stress", "05_geomechanics.md"},
+    {"fracture", "05_geomechanics.md"},
+    {"wellbore stability", "05_geomechanics.md"},
+    {"compaction", "05_geomechanics.md"},
+    {"subsidence", "05_geomechanics.md"},
+    {"pvt", "06_pvt_fluid_properties.md"},
+    {"bubble point", "06_pvt_fluid_properties.md"},
+    {"dew point", "06_pvt_fluid_properties.md"},
+    {"eos", "06_pvt_fluid_properties.md"},
+    {"equation of state", "06_pvt_fluid_properties.md"},
+    {"phase", "06_pvt_fluid_properties.md"},
+    {"gor", "06_pvt_fluid_properties.md"},
+    {"condensate", "06_pvt_fluid_properties.md"},
+    {"eor", "07_enhanced_oil_recovery.md"},
+    {"enhanced oil", "07_enhanced_oil_recovery.md"},
+    {"waterflood", "07_enhanced_oil_recovery.md"},
+    {"co2", "07_enhanced_oil_recovery.md"},
+    {"surfactant", "07_enhanced_oil_recovery.md"},
+    {"polymer", "07_enhanced_oil_recovery.md"},
+    {"miscible", "07_enhanced_oil_recovery.md"},
+    {"sagd", "07_enhanced_oil_recovery.md"},
+    {"steam", "07_enhanced_oil_recovery.md"},
+    {"well test", "10_well_test_analysis.md"},
+    {"buildup", "10_well_test_analysis.md"},
+    {"drawdown", "10_well_test_analysis.md"},
+    {"material balance", "09_reservoir_engineering_fundamentals.md"},
+    {"darcy", "09_reservoir_engineering_fundamentals.md"},
+    {"buckley", "09_reservoir_engineering_fundamentals.md"},
+};
+
+[[maybe_unused]] std::string lower_of(const std::string& str) {
+  std::string out = str;
+  for (char& ch : out) {
+    if (ch >= 'A' && ch <= 'Z') {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+  return out;
+}
+
+[[maybe_unused]] std::vector<std::string> rag_dirs() {
+  return {"rag", "../rag", "/usr/local/share/haql/rag"};
+}
+
+[[maybe_unused]] std::string read_first(const std::string& path,
+                                        std::size_t max_bytes) {
+  std::ifstream in(path);
+  if (!in) {
+    return "";
+  }
+  std::string data;
+  data.reserve(max_bytes);
+  char chunk[4096];
+  while (data.size() < max_bytes && in) {
+    in.read(chunk, sizeof(chunk));
+    const std::streamsize got = in.gcount();
+    if (got <= 0) {
+      break;
+    }
+    const std::size_t want = std::min(static_cast<std::size_t>(got),
+                                      max_bytes - data.size());
+    data.append(chunk, want);
+  }
+  return data;
+}
+
+[[maybe_unused]] std::string match_rag(const std::string& query) {
+  const std::string lower = lower_of(query);
+  std::vector<std::string> picked;
+  const std::size_t pairs = sizeof(kRagPairs) / sizeof(kRagPairs[0]);
+  for (std::size_t idx = 0; idx < pairs && picked.size() < 2; ++idx) {
+    if (lower.find(kRagPairs[idx][0]) != std::string::npos) {
+      const std::string file = kRagPairs[idx][1];
+      if (std::find(picked.begin(), picked.end(), file) == picked.end()) {
+        picked.push_back(file);
+      }
+    }
+  }
+  if (picked.empty()) {
+    return "";
+  }
+  std::string out;
+  for (const std::string& file : picked) {
+    std::string hit;
+    for (const std::string& dir : rag_dirs()) {
+      hit = read_first(dir + "/" + file, 1500);
+      if (!hit.empty()) {
+        break;
+      }
+    }
+    if (!hit.empty()) {
+      out += "--- " + file + " ---\n" + hit + "\n\n";
+    }
+  }
+  return out;
+}
+
+[[maybe_unused]] std::string list_rag_docs() {
+  std::string out = "RAG docs:\n";
+  bool any = false;
+  for (const std::string& dir : rag_dirs()) {
+    std::error_code list_ec;
+    std::filesystem::directory_iterator it(dir, list_ec);
+    if (list_ec) {
+      continue;
+    }
+    for (const auto& entry : it) {
+      if (entry.is_regular_file(list_ec) &&
+          entry.path().extension() == ".md") {
+        out += "  " + entry.path().filename().string() + "\n";
+        any = true;
+      }
+    }
+    if (any) {
+      out += "(from " + dir + ")\n";
+      break;
+    }
+  }
+  if (!any) {
+    out += "  (no rag/*.md found next to the binary)\n";
+  }
+  return out;
+}
+
+// Read a user file for `!read` (cwd first, then repo root).
+[[maybe_unused]] std::string read_user_file(const std::string& name) {
+  if (name.empty() || name.size() > 1024) {
+    return "File not found: (empty name)";
+  }
+  if (name.find('\0') != std::string::npos ||
+      name.find("..") != std::string::npos) {
+    return "Refused path: " + name;
+  }
+  std::string hit = read_first(name, 3000);
+  if (!hit.empty()) {
+    return hit;
+  }
+  hit = read_first(std::string("../") + name, 3000);
+  if (!hit.empty()) {
+    return hit;
+  }
+  return "File not found: " + name;
+}
+
+// ── Shared action helpers (used by both TUI and fallback) ──────────────
+[[maybe_unused]] int run_subcommand(const std::string& sub,
+                                    const std::vector<std::string>& tokens) {
+  std::vector<std::string> storage;
+  storage.reserve(tokens.size() + 2);
+  storage.emplace_back("haql-rs");
+  storage.emplace_back(sub);
+  for (const std::string& tok : tokens) {
+    storage.push_back(tok);
+  }
+  std::vector<char*> argv;
+  argv.reserve(storage.size());
+  for (std::string& item : storage) {
+    argv.push_back(const_cast<char*>(item.c_str()));
+  }
+  const int argc = static_cast<int>(argv.size());
+  ParsedArgs args = parse_args(argc, argv.data());
+  if (args.parse_error) {
+    print_usage("haql-rs", args.cmd);
+    return 2;
+  }
+  if (sub == "run") {
+    return cmd_run(args);
+  }
+  if (sub == "predict") {
+    return cmd_predict(args);
+  }
+  if (sub == "validate") {
+    return cmd_validate(args);
+  }
+  return 2;
+}
+
+[[maybe_unused]] const char* kSlashHelp =
+    "Commands:\n"
+    "  /run [opts]       train two-phase PINN (e.g. /run -e 10 -n 500 -q)\n"
+    "  /predict [opts]   predict at a point (--x --y --t --dim)\n"
+    "  /validate [opts]  validation benchmark\n"
+    "  /status           model + license status\n"
+    "  /license [key]    show HWID / paste HAQL1. key\n"
+    "  /hwid             print this machine HWID\n"
+    "  /model [name]     show or override AI model (session)\n"
+    "  /key [value]      show API key status or set for session\n"
+    "  /rag              list reference docs\n"
+    "  /clear            clear transcript\n"
+    "  /help             this help\n"
+    "  /exit             quit (also /quit, /q, Ctrl-D)\n"
+    "Local tools:\n"
+    "  !read <file>      attach file content to next question\n"
+    "  !run <args>       run haql-rs binary, attach output to next question\n"
+    "  !<shell>          run shell, show output\n"
+    "Free text asks the AI (needs HAQL_API_KEY).";
+
+#if defined(_WIN32)
+// ── Windows: plain line loop ────────────────────────────────────────────
+[[maybe_unused]] int windows_line_repl() {
+  std::cout << "haql-rs chat (line mode — full TUI needs a POSIX terminal)\n"
+            << "Type /help for commands, /exit to quit.\n";
+  std::vector<ChatMsg> history = load_chat_history();
+  std::string line;
+  while (true) {
+    if (::_isatty(::_fileno(stdin)) != 0) {
+      std::cout << "\nhaql> " << std::flush;
+    }
+    if (!std::getline(std::cin, line)) {
+      break;
+    }
+    const std::string input = trim_ws(line);
+    if (input.empty()) {
+      continue;
+    }
+    if (input == "/exit" || input == "/quit" || input == "/q") {
+      break;
+    }
+    if (input == "/help" || input == "/?") {
+      std::cout << kSlashHelp << "\n";
+      continue;
+    }
+    if (input == "/clear") {
+      history.clear();
+      continue;
+    }
+    if (input == "/status") {
+      ParsedArgs args;
+      cmd_status(args);
+      continue;
+    }
+    if (input == "/hwid") {
+      std::cout << license::get_hwid() << "\n";
+      continue;
+    }
+    if (starts_with(input, "/license")) {
+      const std::string tail = trim_ws(input.substr(8));
+      if (!tail.empty()) {
+        std::string msg;
+        save_license_key(tail, msg);
+        std::cout << msg << "\n";
+      } else {
+        ParsedArgs args;
+        cmd_license(args);
+      }
+      continue;
+    }
+    if (input == "/rag") {
+      std::cout << list_rag_docs();
+      continue;
+    }
+    std::cout << "(AI chat is not supported in this Windows build; use "
+                 "/run /predict /validate /status locally.)\n";
+  }
+  save_chat_history(history);
+  return 0;
+}
+
+#else
+// ── POSIX: streaming, shell, full-screen TUI ────────────────────────────
+
+// Run `curl -N -sS` with the JSON body on stdin, parse SSE incrementally.
+// When watch_stdin is set, Ctrl-C on stdin cancels the request.
+struct AiResult {
+  bool ok = false;
+  bool cancelled = false;
+  std::string text;
+  std::string error;
+};
+
+void handle_sse_line(const std::string& line, std::string& answer,
+                     const std::function<void(const std::string&)>& on_token) {
+  if (!starts_with(line, "data: ")) {
+    return;
+  }
+  const std::string payload = trim_ws(line.substr(6));
+  if (payload == "[DONE]") {
+    return;
+  }
+  std::optional<std::string> delta;
+  if (payload.find("text_delta") != std::string::npos) {
+    delta = extract_json_string(payload, "text");
+  } else {
+    delta = extract_json_string(payload, "content");
+    if (!delta.has_value()) {
+      delta = extract_json_string(payload, "text");
+    }
+  }
+  if (delta.has_value() && !delta->empty()) {
+    answer += *delta;
+    on_token(*delta);
+  }
+}
+
+AiResult ai_stream(const std::string& api_key, const Provider& prov,
+                   const std::vector<ChatMsg>& history,
+                   const std::function<void(const std::string&)>& on_token,
+                   const std::function<void()>& on_idle, bool watch_stdin) {
+  AiResult res;
+  // Build request body.
+  std::ostringstream body;
+  const std::size_t keep_from =
+      (history.size() > 40) ? (history.size() - 40) : static_cast<std::size_t>(0);
+  if (prov.anthropic) {
+    body << "{\"model\":\"" << json_escape(prov.model)
+         << "\",\"max_tokens\":1024,\"stream\":true,\"system\":\""
+         << json_escape(kSystemPrompt) << "\",\"messages\":[";
+    bool first = true;
+    for (std::size_t idx = keep_from; idx < history.size(); ++idx) {
+      if (!first) {
+        body << ",";
+      }
+      first = false;
+      body << "{\"role\":\"" << history[idx].role << "\",\"content\":\""
+           << json_escape(history[idx].content) << "\"}";
+    }
+    body << "]}";
+  } else {
+    body << "{\"model\":\"" << json_escape(prov.model)
+         << "\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\""
+         << json_escape(kSystemPrompt) << "\"}";
+    for (std::size_t idx = keep_from; idx < history.size(); ++idx) {
+      body << ",{\"role\":\"" << history[idx].role << "\",\"content\":\""
+           << json_escape(history[idx].content) << "\"}";
+    }
+    body << "]}";
+  }
+  const std::string body_str = body.str();
+
+  int to_child[2] = {-1, -1};
+  int from_child[2] = {-1, -1};
+  if (::pipe(to_child) != 0 || ::pipe(from_child) != 0) {
+    res.error = "pipe failed";
+    return res;
+  }
+  const pid_t child = ::fork();
+  if (child < 0) {
+    ::close(to_child[0]);
+    ::close(to_child[1]);
+    ::close(from_child[0]);
+    ::close(from_child[1]);
+    res.error = "fork failed";
+    return res;
+  }
+  if (child == 0) {
+    // Child: curl with body on stdin, SSE on stdout, errors muted.
+    ::dup2(to_child[0], STDIN_FILENO);
+    ::dup2(from_child[1], STDOUT_FILENO);
+    const int devnull = ::open("/dev/null", O_WRONLY);
+    if (devnull >= 0) {
+      ::dup2(devnull, STDERR_FILENO);
+      ::close(devnull);
+    }
+    ::close(to_child[0]);
+    ::close(to_child[1]);
+    ::close(from_child[0]);
+    ::close(from_child[1]);
+    const std::string auth_header =
+        prov.anthropic ? ("x-api-key: " + api_key)
+                       : ("Authorization: Bearer " + api_key);
+    std::vector<std::string> arg_store = {
+        "curl",        "-sS",       "-N",        "-m",     "300",
+        "-X",          "POST",      prov.url,    "-H",     "Content-Type: application/json",
+        "-H",          auth_header, "-d",        "@-"};
+    if (prov.anthropic) {
+      arg_store.emplace_back("-H");
+      arg_store.emplace_back("anthropic-version: 2023-06-01");
+    }
+    std::vector<char*> argv;
+    argv.reserve(arg_store.size() + 1);
+    for (std::string& item : arg_store) {
+      argv.push_back(const_cast<char*>(item.c_str()));
+    }
+    argv.push_back(nullptr);
+    ::execvp("curl", argv.data());
+    _exit(127);
+  }
+  ::close(to_child[0]);
+  ::close(from_child[1]);
+
+  // Feed body, then close stdin of child.
+  {
+    std::size_t written = 0;
+    while (written < body_str.size()) {
+      const ssize_t chunk = ::write(to_child[1], body_str.data() + written,
+                                    body_str.size() - written);
+      if (chunk < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        break;
+      }
+      if (chunk == 0) {
+        break;
+      }
+      written += static_cast<std::size_t>(chunk);
+    }
+  }
+  ::close(to_child[1]);
+
+  std::string pending;
+  std::string answer;
+  char buf[4096];
+  bool child_done = false;
+  int child_status = 0;
+  while (!child_done) {
+    struct pollfd fds[2];
+    fds[0].fd = from_child[0];
+    fds[0].events = POLLIN;
+    fds[0].revents = 0;
+    fds[1].fd = STDIN_FILENO;
+    fds[1].events = POLLIN;
+    fds[1].revents = 0;
+    const int nfds = watch_stdin ? 2 : 1;
+    const int ready = ::poll(fds, static_cast<nfds_t>(nfds), 100);
+    if (ready < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      break;
+    }
+    // Ctrl-C on stdin cancels (keys typed mid-stream are discarded).
+    if (watch_stdin && (fds[1].revents & POLLIN) != 0) {
+      unsigned char tmp[128];
+      const ssize_t have = ::read(STDIN_FILENO, tmp, sizeof(tmp));
+      if (have > 0) {
+        for (ssize_t k = 0; k < have; ++k) {
+          if (tmp[static_cast<std::size_t>(k)] == 0x03U) {
+            ::kill(child, SIGKILL);
+            res.cancelled = true;
+            res.text = answer;
+            ::close(from_child[0]);
+            int status = 0;
+            pid_t seen = 0;
+            do {
+              seen = ::waitpid(child, &status, 0);
+            } while (seen < 0 && errno == EINTR);
+            return res;
+          }
+        }
+      }
+    }
+    if (ready == 0) {
+      on_idle();
+      // Reap without blocking.
+      const pid_t seen = ::waitpid(child, &child_status, WNOHANG);
+      if (seen == child) {
+        child_done = true;
+      }
+      continue;
+    }
+    if ((fds[0].revents & (POLLIN | POLLHUP)) != 0) {
+      const ssize_t got = ::read(from_child[0], buf, sizeof(buf));
+      if (got < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        break;
+      }
+      if (got == 0) {
+        // EOF: flush any trailing line, then reap.
+        if (!pending.empty()) {
+          handle_sse_line(pending, answer, on_token);
+          pending.clear();
+        }
+        pid_t seen = 0;
+        do {
+          seen = ::waitpid(child, &child_status, 0);
+        } while (seen < 0 && errno == EINTR);
+        child_done = true;
+        break;
+      }
+      pending.append(buf, static_cast<std::size_t>(got));
+      // Extract complete lines.
+      std::string::size_type line_begin = 0;
+      while (true) {
+        const std::string::size_type newline = pending.find('\n', line_begin);
+        if (newline == std::string::npos) {
+          break;
+        }
+        std::string line = pending.substr(line_begin, newline - line_begin);
+        line_begin = newline + 1;
+        if (!line.empty() && line.back() == '\r') {
+          line.pop_back();
+        }
+        handle_sse_line(line, answer, on_token);
+      }
+      pending = pending.substr(line_begin);
+    } else if ((fds[0].revents & (POLLERR | POLLNVAL)) != 0) {
+      break;
+    }
+  }
+  ::close(from_child[0]);
+  // Drain child.
+  {
+    int status = 0;
+    pid_t seen = 0;
+    do {
+      seen = ::waitpid(child, &status, 0);
+    } while (seen < 0 && errno == EINTR);
+    if (seen == child) {
+      child_status = status;
+    }
+  }
+  if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0 &&
+      answer.empty()) {
+    res.error = "curl exited with status " +
+                std::to_string(WEXITSTATUS(child_status)) +
+                " — check network / HAQL_API_KEY";
+    if (!pending.empty()) {
+      res.error += ": " + pending.substr(0, 200);
+    }
+    return res;
+  }
+  if (answer.empty()) {
+    res.error = pending.empty()
+                    ? "empty response from API"
+                    : "could not parse API response: " + pending.substr(0, 200);
+    return res;
+  }
+  res.ok = true;
+  res.text = answer;
+  return res;
+}
+
+// Run a shell command, capture output (capped).
+std::string run_shell_capture(const std::string& cmd, int& exit_code) {
+  exit_code = 0;
+  std::string out;
+  FILE* pipe = ::popen(cmd.c_str(), "r");
+  if (pipe == nullptr) {
+    exit_code = 127;
+    return "popen failed";
+  }
+  char chunk[2048];
+  while (out.size() < 16384) {
+    const std::size_t got = std::fread(chunk, 1, sizeof(chunk), pipe);
+    if (got == 0) {
+      break;
+    }
+    out.append(chunk, got);
+  }
+  const int status = ::pclose(pipe);
+  if (WIFEXITED(status)) {
+    exit_code = WEXITSTATUS(status);
+  } else {
+    exit_code = 1;
+  }
+  return out;
+}
+
+struct TermSize {
+  int rows = 24;
+  int cols = 80;
+};
+
+TermSize term_size() {
+  TermSize size;
+  struct winsize ws {};
+  if (::ioctl(STDOUT_FILENO, TIOCGWINSZ, &ws) == 0) {
+    if (ws.ws_row > 0 && ws.ws_col > 0) {
+      size.rows = static_cast<int>(ws.ws_row);
+      size.cols = static_cast<int>(ws.ws_col);
+    }
+  }
+  if (size.rows < 10) {
+    size.rows = 10;
+  }
+  if (size.cols < 40) {
+    size.cols = 40;
+  }
+  return size;
+}
+
+class RawGuard {
+ public:
+  RawGuard() : active_(false) {
+    if (::tcgetattr(STDIN_FILENO, &saved_) == 0) {
+      apply();
+    }
+  }
+  ~RawGuard() { restore(); }
+  RawGuard(const RawGuard&) = delete;
+  RawGuard& operator=(const RawGuard&) = delete;
+  void restore() {
+    if (active_) {
+      ::tcsetattr(STDIN_FILENO, TCSAFLUSH, &saved_);
+      active_ = false;
+    }
+  }
+  void reapply() { apply(); }
+  bool active() const { return active_; }
+
+ private:
+  void apply() {
+    struct termios raw = saved_;
+    raw.c_iflag &=
+        static_cast<unsigned int>(~(BRKINT | ICRNL | INPCK | ISTRIP | IXON));
+    raw.c_oflag &= static_cast<unsigned int>(~OPOST);
+    raw.c_cflag |= static_cast<unsigned int>(CS8);
+    raw.c_lflag &=
+        static_cast<unsigned int>(~(ECHO | ICANON | IEXTEN | ISIG));
+    raw.c_cc[VMIN] = 1;
+    raw.c_cc[VTIME] = 0;
+    if (::tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0) {
+      active_ = true;
+    }
+  }
+  struct termios saved_ {};
+  bool active_;
+};
+
+struct Entry {
+  char kind;  // 'u' user, 'a' assistant, 's' system, 'e' error
+  std::string text;
+};
+
+class Tui {
+ public:
+  Tui()
+      : chat_history_(load_chat_history()),
+        api_key_(std::getenv("HAQL_API_KEY") != nullptr
+                     ? std::getenv("HAQL_API_KEY")
+                     : "") {
+    std::string detail;
+    std::string hwid;
+    licensed_ = licensed_ok(detail, hwid);
+    license_detail_ = detail;
+    hwid_ = hwid;
+    push('s',
+         std::string("haql-rs v0.1.6  ·  C++20  ·  PINN Reservoir Engine\n") +
+             (licensed_ ? std::string("Licensed: ") + license_detail_
+                        : std::string("Unlicensed — /license to activate "
+                                       "(HWID: ") +
+                              hwid_ + ")") +
+             "\n" + std::string(kDim) +
+             "Free text asks the AI · /help for commands · /run to train" +
+             kReset);
+  }
+
+  int run() {
+    RawGuard raw;
+    if (!raw.active()) {
+      return 1;  // caller routes non-TTY elsewhere; raw failure is fatal
+    }
+    std::cout << kAltOn << std::flush;
+    render();
+    bool done = false;
+    while (!done) {
+      // Poll stdin so the clock stays fresh.
+      struct pollfd watch {};
+      watch.fd = STDIN_FILENO;
+      watch.events = POLLIN;
+      watch.revents = 0;
+      const int ready = ::poll(&watch, 1, 500);
+      if (ready < 0) {
+        if (errno == EINTR) {
+          continue;
+        }
+        break;
+      }
+      if (ready == 0) {
+        tick_clock();
+        continue;
+      }
+      done = handle_key(raw);
+      if (!done) {
+        render();
+      }
+    }
+    raw.restore();
+    std::cout << kAltOff << std::flush;
+    save_chat_history(chat_history_);
+    std::cout << "bye\n";
+    return 0;
+  }
+
+ private:
+  // — state —
+  std::vector<Entry> transcript_;
+  std::string input_;
+  std::size_t cursor_ = 0;
+  std::vector<std::string> input_history_;
+  std::size_t hist_pos_ = 0;  // input_history_.size() == live draft
+  std::string draft_;
+  std::size_t scroll_ = 0;  // lines up from bottom
+  std::vector<ChatMsg> chat_history_;
+  std::string api_key_;
+  std::string model_override_;
+  std::string pending_file_ctx_;
+  bool licensed_ = false;
+  std::string license_detail_;
+  std::string hwid_;
+  bool streaming_ = false;
+  int spin_frame_ = 0;
+  std::string last_minute_;
+
+  void push(char kind, const std::string& text) {
+    transcript_.push_back(Entry{kind, text});
+    if (transcript_.size() > 2000) {
+      transcript_.erase(transcript_.begin(),
+                        transcript_.begin() + static_cast<std::ptrdiff_t>(
+                                                  transcript_.size() - 2000));
+    }
+    scroll_ = 0;  // new content follows tail
+  }
+
+  void tick_clock() {
+    const std::string now = clock_hhmm();
+    if (now != last_minute_) {
+      render();
+    }
+  }
+
+  static std::string clock_hhmm() {
+    const std::time_t now = std::time(nullptr);
+    std::tm parts {};
+    ::localtime_r(&now, &parts);
+    char buf[8];
+    std::snprintf(buf, sizeof(buf), "%02d:%02d", parts.tm_hour, parts.tm_min);
+    return std::string(buf);
+  }
+
+  std::string license_short() const {
+    if (licensed_) {
+      return std::string(kGreen) + "✓ " + license_detail_ + kReset;
+    }
+    return std::string(kYellow) + "unlicensed" + kReset;
+  }
+
+  std::string model_name() const {
+    if (!model_override_.empty()) {
+      return model_override_;
+    }
+    if (api_key_.empty()) {
+      return "no-key";
+    }
+    return detect_provider(api_key_, model_override_).model;
+  }
+
+  // — rendering —
+  void render() {
+    const TermSize size = term_size();
+    const int rows = size.rows;
+    const int cols = size.cols;
+    last_minute_ = clock_hhmm();
+
+    // Wrap transcript.
+    const int wrap_margin = 4;
+    const std::size_t wrap_w = static_cast<std::size_t>(
+        cols > wrap_margin ? cols - wrap_margin : 40);
+    std::vector<std::string> lines;  // coloured display lines
+    for (const Entry& entry : transcript_) {
+      std::string label;
+      const char* color = kReset;
+      if (entry.kind == 'u') {
+        label = std::string(kMagenta) + "┃" + kReset + " " + kDim + "user" +
+                kReset;
+        color = kReset;
+      } else if (entry.kind == 'a') {
+        label = std::string(kMagenta) + "┃" + kReset + " " + kBoldMagenta +
+                "haql-rs" + kReset;
+        color = kReset;
+      } else if (entry.kind == 'e') {
+        label = std::string(kRed) + "┃ error" + kReset;
+        color = kRed;
+      } else {
+        label = std::string(kDim) + "┃" + kReset;
+        color = kDim;
+      }
+      lines.push_back(label);
+      for (const std::string& wrapped : wrap_plain(entry.text, wrap_w)) {
+        lines.push_back(std::string("  ") + color + wrapped + kReset);
+      }
+    }
+
+    // Wrap input for box sizing.
+    const int input_margin = 8;
+    const std::size_t input_w = static_cast<std::size_t>(
+        cols > input_margin ? cols - input_margin : 40);
+    std::vector<std::string> input_lines = wrap_plain(input_, input_w);
+    if (input_lines.empty()) {
+      input_lines.emplace_back("");
+    }
+    const std::size_t max_box = 5;
+    std::size_t box_content = input_lines.size();
+    if (box_content > max_box) {
+      box_content = max_box;
+    }
+
+    const int header_rows = 2;
+    const int hint_rows = 1;
+    const int box_rows = static_cast<int>(box_content) + 2;
+    int avail = rows - header_rows - hint_rows - box_rows;
+    if (avail < 1) {
+      avail = 1;
+    }
+    const std::size_t total = lines.size();
+    const std::size_t avail_sz = static_cast<std::size_t>(avail);
+    std::size_t start = 0;
+    if (total > avail_sz) {
+      const std::size_t max_scroll = total - avail_sz;
+      if (scroll_ > max_scroll) {
+        scroll_ = max_scroll;
+      }
+      start = total - avail_sz - scroll_;
+    } else {
+      scroll_ = 0;
+    }
+
+    std::ostringstream out;
+    out << "\033[H\033[?25l";
+    // Header.
+    {
+      std::ostringstream left;
+      left << kBoldMagenta << "haql-rs" << kReset << kDim << "  /  " << kReset
+           << model_name() << kDim << "  ─  " << kReset << license_short();
+      const std::size_t left_w = visible_len(left.str());
+      std::string pad;
+      const std::string clock = last_minute_;
+      const std::size_t right_w = clock.size();
+      const std::size_t cols_sz = static_cast<std::size_t>(cols);
+      if (left_w + right_w + 2 < cols_sz) {
+        pad = std::string(cols_sz - left_w - right_w, ' ');
+      }
+      out << left.str() << kDim << pad << clock << kReset << "\033[K\r\n";
+      out << kDim << std::string(static_cast<std::size_t>(cols), '-') << kReset
+          << "\033[K\r\n";
+    }
+    // Transcript window.
+    for (std::size_t row = 0; row < avail_sz; ++row) {
+      const std::size_t idx = start + row;
+      if (idx < total) {
+        out << lines[idx];
+      }
+      out << "\033[K\r\n";
+    }
+    // Hint bar.
+    {
+      std::string hint;
+      if (streaming_) {
+        static const char kSpin[] = "|/-\\";
+        const char glyph =
+            kSpin[static_cast<std::size_t>(spin_frame_) %
+                  (sizeof(kSpin) - 1)];
+        hint = std::string(kYellow) + " " + glyph +
+               " streaming…  ctrl-c cancel" + kReset;
+      } else if (scroll_ != 0) {
+        hint = std::string(kDim) + " PgUp/PgDn scroll (" +
+               std::to_string(scroll_) + ") · End follows · /help" + kReset;
+      } else {
+        hint = std::string(kDim) +
+               " /help commands · /run train · Enter send · Ctrl-J newline · "
+               "PgUp scroll · Ctrl-C exit" +
+               kReset;
+      }
+      out << hint << "\033[K\r\n";
+    }
+    // Input box.
+    {
+      const std::size_t cols_sz = static_cast<std::size_t>(cols);
+      const std::size_t dash_n = (cols_sz > 11) ? (cols_sz - 11) : 10;
+      out << kDim << "┌─ input " << std::string(dash_n, '-') << "┐" << kReset
+          << "\033[K\r\n";
+      const std::size_t first_wrap =
+          (input_lines.size() > box_content)
+              ? (input_lines.size() - box_content)
+              : static_cast<std::size_t>(0);
+      for (std::size_t row = 0; row < box_content; ++row) {
+        out << kDim << "│ " << kReset << kBold << "❯ " << kReset
+            << input_lines[first_wrap + row] << "\033[K\r\n";
+      }
+      const std::size_t bottom_n = (cols_sz > 2) ? (cols_sz - 2) : 10;
+      out << kDim << "└" << std::string(bottom_n, '-') << "┘" << kReset
+          << "\033[K";
+    }
+    // Place cursor: map cursor_ byte offset to wrapped row/col.
+    {
+      // Rebuild wrap with byte starts (mirrors wrap_plain segmentation).
+      std::vector<std::pair<std::string, std::size_t>> mapped;
+      {
+        std::string::size_type scan = 0;
+        while (true) {
+          const std::string::size_type nl = input_.find('\n', scan);
+          const std::string para = (nl == std::string::npos)
+                                       ? input_.substr(scan)
+                                       : input_.substr(scan, nl - scan);
+          if (para.empty()) {
+            mapped.emplace_back("", scan);
+          } else {
+            std::string cur;
+            std::size_t cur_start = scan;
+            bool cur_started = false;
+            std::string::size_type word_begin = 0;
+            while (true) {
+              std::string::size_type word_end = para.find(' ', word_begin);
+              if (word_end == std::string::npos) {
+                word_end = para.size();
+              }
+              const std::string word =
+                  para.substr(word_begin, word_end - word_begin);
+              const std::size_t word_off = scan + word_begin;
+              if (cur.empty()) {
+                if (word.size() <= input_w) {
+                  cur = word;
+                  cur_start = word_off;
+                  cur_started = true;
+                } else {
+                  if (cur_started) {
+                    mapped.emplace_back(cur, cur_start);
+                    cur.clear();
+                    cur_started = false;
+                  }
+                  std::string::size_type cut = 0;
+                  while (cut < word.size()) {
+                    std::string::size_type next = cut + input_w;
+                    if (next >= word.size()) {
+                      cur = word.substr(cut);
+                      cur_start = word_off + cut;
+                      cur_started = true;
+                      break;
+                    }
+                    while (next > cut &&
+                           (static_cast<unsigned char>(word[next]) & 0xC0U) ==
+                               0x80U) {
+                      --next;
+                    }
+                    if (next == cut) {
+                      next = cut + input_w;
+                    }
+                    mapped.emplace_back(word.substr(cut, next - cut),
+                                        word_off + cut);
+                    cut = next;
+                  }
+                }
+              } else if (cur.size() + 1 + word.size() <= input_w) {
+                cur += " ";
+                cur += word;
+              } else {
+                mapped.emplace_back(cur, cur_start);
+                cur.clear();
+                cur_started = false;
+                if (word.size() <= input_w) {
+                  cur = word;
+                  cur_start = word_off;
+                  cur_started = true;
+                } else {
+                  std::string::size_type cut = 0;
+                  while (cut < word.size()) {
+                    std::string::size_type next = cut + input_w;
+                    if (next >= word.size()) {
+                      cur = word.substr(cut);
+                      cur_start = word_off + cut;
+                      cur_started = true;
+                      break;
+                    }
+                    while (next > cut &&
+                           (static_cast<unsigned char>(word[next]) & 0xC0U) ==
+                               0x80U) {
+                      --next;
+                    }
+                    if (next == cut) {
+                      next = cut + input_w;
+                    }
+                    mapped.emplace_back(word.substr(cut, next - cut),
+                                        word_off + cut);
+                    cut = next;
+                  }
+                }
+              }
+              if (word_end == para.size()) {
+                break;
+              }
+              word_begin = word_end + 1;
+            }
+            mapped.emplace_back(cur,
+                                cur_started ? cur_start : scan + para.size());
+          }
+          if (nl == std::string::npos) {
+            break;
+          }
+          scan = nl + 1;
+        }
+      }
+      int cur_row = 0;
+      std::size_t cur_col = 0;
+      bool placed = false;
+      for (const auto& seg : mapped) {
+        const std::size_t seg_end = seg.second + seg.first.size();
+        if (cursor_ <= seg_end) {
+          cur_col = cursor_ - seg.second;
+          placed = true;
+          break;
+        }
+        ++cur_row;
+      }
+      if (!placed && !mapped.empty()) {
+        cur_row = static_cast<int>(mapped.size()) - 1;
+        cur_col = mapped.back().first.size();
+      }
+      const int visible_first =
+          (mapped.size() > box_content)
+              ? (static_cast<int>(mapped.size()) - static_cast<int>(box_content))
+              : 0;
+      int show_row = cur_row - visible_first;
+      if (show_row < 0) {
+        show_row = 0;
+      }
+      if (show_row >= static_cast<int>(box_content)) {
+        show_row = static_cast<int>(box_content) - 1;
+      }
+      const int cursor_row =
+          header_rows + avail + hint_rows + 1 + show_row + 1;  // 1-based
+      const int cursor_col = static_cast<int>(cur_col) + 5;  // "│ ❯ " wide
+      out << "\033[" << cursor_row << ";" << cursor_col << "H\033[?25h";
+    }
+    std::cout << out.str() << std::flush;
+  }
+
+  // — key handling: returns true when the session should exit —
+  bool handle_key(RawGuard& raw) {
+    unsigned char first = 0;
+    const ssize_t got = ::read(STDIN_FILENO, &first, 1);
+    if (got <= 0) {
+      return false;
+    }
+    if (first == 0x03U) {  // Ctrl-C
+      if (!input_.empty()) {
+        input_.clear();
+        cursor_ = 0;
+        return false;
+      }
+      return true;
+    }
+    if (first == 0x04U) {  // Ctrl-D
+      if (input_.empty()) {
+        return true;
+      }
+      if (cursor_ < input_.size()) {
+        input_.erase(cursor_, 1);
+      }
+      return false;
+    }
+    if (first == '\r') {
+      return submit(raw);
+    }
+    if (first == '\n') {  // Ctrl-J: literal newline
+      input_.insert(cursor_, 1, '\n');
+      ++cursor_;
+      return false;
+    }
+    if (first == 0x7FU || first == 0x08U) {  // Backspace
+      if (cursor_ > 0) {
+        std::size_t del = cursor_ - 1;
+        while (del > 0 &&
+               (static_cast<unsigned char>(input_[del]) & 0xC0U) == 0x80U) {
+          --del;
+        }
+        input_.erase(del, cursor_ - del);
+        cursor_ = del;
+      }
+      return false;
+    }
+    if (first == '\t') {
+      complete_slash();
+      return false;
+    }
+    if (first == 0x01U) {  // Ctrl-A
+      cursor_ = 0;
+      return false;
+    }
+    if (first == 0x05U) {  // Ctrl-E
+      cursor_ = input_.size();
+      return false;
+    }
+    if (first == 0x02U) {  // Ctrl-B
+      if (cursor_ > 0) {
+        --cursor_;
+      }
+      return false;
+    }
+    if (first == 0x06U) {  // Ctrl-F
+      if (cursor_ < input_.size()) {
+        ++cursor_;
+      }
+      return false;
+    }
+    if (first == 0x15U) {  // Ctrl-U
+      input_.erase(0, cursor_);
+      cursor_ = 0;
+      return false;
+    }
+    if (first == 0x0BU) {  // Ctrl-K
+      input_.erase(cursor_);
+      return false;
+    }
+    if (first == 0x17U) {  // Ctrl-W
+      std::size_t end = cursor_;
+      while (end > 0 && input_[end - 1] == ' ') {
+        --end;
+      }
+      while (end > 0 && is_word_char(input_[end - 1])) {
+        --end;
+      }
+      input_.erase(end, cursor_ - end);
+      cursor_ = end;
+      return false;
+    }
+    if (first == 0x0CU) {  // Ctrl-L
+      scroll_ = 0;
+      return false;
+    }
+    if (first == 0x1BU) {  // Esc / CSI / Alt- combos
+      handle_escape();
+      return false;
+    }
+    if ((first >= 0x20U && first < 0x7FU) || first >= 0x80U) {
+      input_.insert(cursor_, 1, static_cast<char>(first));
+      ++cursor_;
+      return false;
+    }
+    return false;
+  }
+
+  void handle_escape() {
+    struct pollfd watch {};
+    watch.fd = STDIN_FILENO;
+    watch.events = POLLIN;
+    watch.revents = 0;
+    const int ready = ::poll(&watch, 1, 25);
+    if (ready <= 0) {
+      // Lone Esc: clear input, else follow tail.
+      if (!input_.empty()) {
+        input_.clear();
+        cursor_ = 0;
+      } else {
+        scroll_ = 0;
+      }
+      return;
+    }
+    unsigned char second = 0;
+    if (::read(STDIN_FILENO, &second, 1) <= 0) {
+      return;
+    }
+    if (second == '\r' || second == '\n') {  // Alt-Enter: newline
+      input_.insert(cursor_, 1, '\n');
+      ++cursor_;
+      return;
+    }
+    if (second == 'b' || second == 'B') {
+      move_word(-1);
+      return;
+    }
+    if (second == 'f' || second == 'F') {
+      move_word(1);
+      return;
+    }
+    if (second != '[') {
+      return;
+    }
+    // CSI sequence: collect until final byte.
+    std::string params;
+    while (params.size() < 16) {
+      unsigned char ch = 0;
+      struct pollfd inner {};
+      inner.fd = STDIN_FILENO;
+      inner.events = POLLIN;
+      inner.revents = 0;
+      if (::poll(&inner, 1, 50) <= 0) {
+        return;
+      }
+      if (::read(STDIN_FILENO, &ch, 1) <= 0) {
+        return;
+      }
+      if (ch >= 0x40U && ch <= 0x7EU) {
+        handle_csi(params, ch);
+        return;
+      }
+      params += static_cast<char>(ch);
+    }
+  }
+
+  void handle_csi(const std::string& params, unsigned char final) {
+    if (final == 'A') {  // Up: history
+      if (!input_history_.empty() && hist_pos_ > 0) {
+        if (hist_pos_ == input_history_.size()) {
+          draft_ = input_;
+        }
+        --hist_pos_;
+        input_ = input_history_[hist_pos_];
+        cursor_ = input_.size();
+      }
+      return;
+    }
+    if (final == 'B') {  // Down
+      if (hist_pos_ < input_history_.size()) {
+        ++hist_pos_;
+        input_ = (hist_pos_ == input_history_.size())
+                     ? draft_
+                     : input_history_[hist_pos_];
+        cursor_ = input_.size();
+      }
+      return;
+    }
+    if (final == 'C') {  // Right
+      if (params == "1;5") {
+        move_word(1);
+      } else if (cursor_ < input_.size()) {
+        ++cursor_;
+      }
+      return;
+    }
+    if (final == 'D') {  // Left
+      if (params == "1;5") {
+        move_word(-1);
+      } else if (cursor_ > 0) {
+        --cursor_;
+      }
+      return;
+    }
+    if (final == 'H') {  // Home
+      cursor_ = 0;
+      return;
+    }
+    if (final == 'F') {  // End
+      cursor_ = input_.size();
+      return;
+    }
+    if (final == '~') {
+      if (params == "3") {  // Delete
+        if (cursor_ < input_.size()) {
+          input_.erase(cursor_, 1);
+        }
+      } else if (params == "1" || params == "7") {
+        cursor_ = 0;
+      } else if (params == "4" || params == "8") {
+        cursor_ = input_.size();
+      } else if (params == "5") {  // PgUp
+        scroll_ += static_cast<std::size_t>(10);
+      } else if (params == "6") {  // PgDn
+        const std::size_t step = 10;
+        scroll_ = (scroll_ > step) ? (scroll_ - step) : static_cast<std::size_t>(0);
+      }
+      return;
+    }
+  }
+
+  void move_word(int dir) {
+    if (dir < 0) {
+      while (cursor_ > 0 && input_[cursor_ - 1] == ' ') {
+        --cursor_;
+      }
+      while (cursor_ > 0 && is_word_char(input_[cursor_ - 1])) {
+        --cursor_;
+      }
+    } else {
+      while (cursor_ < input_.size() && input_[cursor_] == ' ') {
+        ++cursor_;
+      }
+      while (cursor_ < input_.size() && is_word_char(input_[cursor_])) {
+        ++cursor_;
+      }
+    }
+  }
+
+  void complete_slash() {
+    if (input_.empty() || input_[0] != '/' ||
+        input_.find(' ') != std::string::npos) {
+      return;
+    }
+    static const char* kCmds[] = {"/run",     "/predict", "/validate",
+                                  "/status",  "/license", "/hwid",
+                                  "/model",   "/key",     "/rag",
+                                  "/clear",   "/help",    "/exit",
+                                  "/quit",    "/history", "/sample"};
+    const std::string frag = input_;
+    const char* match = nullptr;
+    int count = 0;
+    for (const char* cand : kCmds) {
+      if (starts_with(cand, frag)) {
+        match = cand;
+        ++count;
+      }
+    }
+    if (count == 1 && match != nullptr) {
+      input_ = std::string(match) + " ";
+      cursor_ = input_.size();
+    } else if (count > 1) {
+      std::string opts = "candidates:";
+      for (const char* cand : kCmds) {
+        if (starts_with(cand, frag)) {
+          opts += std::string(" ") + cand;
+        }
+      }
+      push('s', opts);
+    }
+  }
+
+  // Run a blocking subcommand outside the alternate screen.
+  int run_outside(RawGuard& raw, const std::function<int()>& fn) {
+    raw.restore();
+    std::cout << kAltOff << std::flush;
+    const int code = fn();
+    std::cout << "\n" << kDim << "[enter] back to haql" << kReset << std::flush;
+    std::string dummy;
+    std::getline(std::cin, dummy);
+    std::cout << kAltOn << std::flush;
+    raw.reapply();
+    return code;
+  }
+
+  bool need_license(const char* what) {
+    std::string detail;
+    std::string hwid;
+    if (licensed_ok(detail, hwid)) {
+      licensed_ = true;
+      license_detail_ = detail;
+      hwid_ = hwid;
+      return true;
+    }
+    licensed_ = false;
+    hwid_ = hwid;
+    push('e', std::string(what) + " requires a valid license.\n" + detail +
+                  "\nDevice ID: " + hwid_ +
+                  "\nActivate: /license  (then paste your HAQL1. key)");
+    return false;
+  }
+
+  // Returns true when the session should exit.
+  bool submit(RawGuard& raw) {
+    const std::string text = trim_ws(input_);
+    if (text.empty()) {
+      return false;
+    }
+    input_history_.push_back(input_);
+    hist_pos_ = input_history_.size();
+    draft_.clear();
+    input_.clear();
+    cursor_ = 0;
+    scroll_ = 0;
+    push('u', text);
+    if (!text.empty() && text[0] == '/') {
+      return handle_slash(text, raw);
+    }
+    if (!text.empty() && text[0] == '!') {
+      handle_bang(text);
+      return false;
+    }
+    ask_ai(text);
+    return false;
+  }
+
+  // Returns true when the session should exit.
+  bool handle_slash(const std::string& text, RawGuard& raw) {
+    const std::string::size_type space = text.find(' ');
+    const std::string cmd =
+        (space == std::string::npos) ? text : text.substr(0, space);
+    const std::string tail =
+        (space == std::string::npos) ? "" : trim_ws(text.substr(space + 1));
+    const std::vector<std::string> toks = tokenize(tail);
+
+    if (cmd == "/exit" || cmd == "/quit" || cmd == "/q") {
+      push('s', "bye");
+      save_chat_history(chat_history_);
+      return true;
+    }
+    if (cmd == "/help" || cmd == "/?") {
+      push('s', kSlashHelp);
+      return false;
+    }
+    if (cmd == "/clear") {
+      transcript_.clear();
+      scroll_ = 0;
+      return false;
+    }
+    if (cmd == "/hwid") {
+      push('s', std::string("HWID: ") + license::get_hwid());
+      return false;
+    }
+    if (cmd == "/rag") {
+      push('s', list_rag_docs());
+      return false;
+    }
+    if (cmd == "/sample") {
+      push('s', "sample: run `/run -e 10 -n 500 -q` for a fast demo, or "
+                "`/validate --epochs 10 -q`.");
+      return false;
+    }
+    if (cmd == "/history") {
+      if (tail == "clear") {
+        chat_history_.clear();
+        save_chat_history(chat_history_);
+        push('s', "conversation history cleared");
+      } else {
+        push('s', "history: " + std::to_string(chat_history_.size()) +
+                      " messages (" + history_path() +
+                      ") · /history clear to wipe");
+      }
+      return false;
+    }
+    if (cmd == "/model") {
+      if (tail.empty()) {
+        push('s', "model: " + model_name());
+      } else {
+        model_override_ = tail;
+        push('s', "model set to " + model_override_ + " (session only)");
+      }
+      return false;
+    }
+    if (cmd == "/key") {
+      if (tail.empty()) {
+        if (api_key_.empty()) {
+          push('s', "HAQL_API_KEY is not set — export it to ask free text.");
+        } else {
+          push('s', "HAQL_API_KEY: " + api_key_.substr(0, 5) + "… (" +
+                        std::to_string(api_key_.size()) + " chars)");
+        }
+      } else {
+        api_key_ = tail;
+        ::setenv("HAQL_API_KEY", api_key_.c_str(), 1);
+        push('s', "API key set for this session.");
+      }
+      return false;
+    }
+    if (cmd == "/license") {
+      if (!tail.empty()) {
+        std::string msg;
+        if (save_license_key(tail, msg)) {
+          licensed_ = true;
+          license_detail_ = msg;
+          push('s', msg);
+        } else {
+          push('e', msg + "\nHWID: " + license::get_hwid());
+        }
+        return false;
+      }
+      run_outside(raw, []() {
+        ParsedArgs args;
+        return cmd_license(args);
+      });
+      refresh_license();
+      return false;
+    }
+    if (cmd == "/status") {
+      run_outside(raw, []() {
+        ParsedArgs args;
+        return cmd_status(args);
+      });
+      return false;
+    }
+    if (cmd == "/run" || cmd == "/predict" || cmd == "/validate") {
+      if (!need_license(cmd.c_str() + 1)) {
+        return false;
+      }
+      const std::string sub = cmd.substr(1);
+      run_outside(raw, [sub, toks]() { return run_subcommand(sub, toks); });
+      return false;
+    }
+    push('e', "unknown command: " + cmd + "  (try /help)");
+    return false;
+  }
+
+  void refresh_license() {
+    std::string detail;
+    std::string hwid;
+    licensed_ = licensed_ok(detail, hwid);
+    license_detail_ = detail;
+    hwid_ = hwid;
+  }
+
+  void handle_bang(const std::string& text) {
+    if (starts_with(text, "!read ")) {
+      const std::string name = trim_ws(text.substr(6));
+      const std::string content = read_user_file(name);
+      pending_file_ctx_ = "File " + name + ":\n" + content;
+      push('s', "attached " + name + " (" + std::to_string(content.size()) +
+                    " chars) to the next question");
+      return;
+    }
+    if (starts_with(text, "!run ")) {
+      const std::string args = trim_ws(text.substr(5));
+      const char* bin = std::getenv("HAQL_BIN");
+      const std::string bin_str =
+          (bin != nullptr && *bin != '\0') ? bin : "./build/src/haql-rs";
+      int code = 0;
+      const std::string out = run_shell_capture(bin_str + " " + args, code);
+      const std::string capped =
+          (out.size() > 3000) ? out.substr(out.size() - 3000) : out;
+      pending_file_ctx_ = "(haql-rs " + args + ", exit " +
+                          std::to_string(code) + ")\n" + capped;
+      push('s', "attached `haql-rs " + args + "` output (" +
+                    std::to_string(capped.size()) + " chars, exit " +
+                    std::to_string(code) + ") to the next question");
+      return;
+    }
+    // Generic shell.
+    const std::string shell = text.substr(1);
+    if (trim_ws(shell).empty()) {
+      push('e', "usage: !<shell command>");
+      return;
+    }
+    int code = 0;
+    std::string out = run_shell_capture(shell, code);
+    if (out.size() > 8000) {
+      out = out.substr(0, 8000) + "\n…[truncated]";
+    }
+    push('s',
+         "$ " + shell + "\n" + out + "[exit " + std::to_string(code) + "]");
+  }
+
+  void ask_ai(const std::string& text) {
+    if (!need_license("chat")) {
+      return;
+    }
+    if (api_key_.empty()) {
+      push('e', "HAQL_API_KEY not set.\n"
+                "export HAQL_API_KEY=sk-ant-… (Anthropic) / sk-… (OpenAI) / "
+                "sk-or-… (OpenRouter) / gsk_… (Groq)\n"
+                "or /key <value> for this session.");
+      return;
+    }
+    std::string question = text;
+    if (!pending_file_ctx_.empty()) {
+      question += "\n\n[Context:\n" + pending_file_ctx_ + "\n]";
+      pending_file_ctx_.clear();
+    }
+    const std::string rag = match_rag(question);
+    if (!rag.empty()) {
+      question += "\n\n[Relevant reference:\n" + rag + "\n]";
+    }
+    chat_history_.push_back(ChatMsg{"user", question});
+    const Provider prov = detect_provider(api_key_, model_override_);
+
+    push('a', "");
+    Entry& live = transcript_.back();
+    streaming_ = true;
+    spin_frame_ = 0;
+    render();
+
+    const AiResult res =
+        ai_stream(api_key_, prov, chat_history_,
+                  [&](const std::string& delta) {
+                    live.text += delta;
+                    render();
+                  },
+                  [&]() {
+                    ++spin_frame_;
+                    if (live.text.empty()) {
+                      render();
+                    }
+                  },
+                  true);
+
+    streaming_ = false;
+    if (res.cancelled) {
+      live.text += "\n[cancelled]";
+      chat_history_.push_back(ChatMsg{"assistant", live.text});
+    } else if (res.ok) {
+      chat_history_.push_back(ChatMsg{"assistant", res.text});
+    } else {
+      live.kind = 'e';
+      live.text = res.error;
+      chat_history_.pop_back();  // drop the failed user turn
+    }
+    save_chat_history(chat_history_);
+    render();
+  }
+};
+
+// ── Non-TTY fallback loop ───────────────────────────────────────────────
+void fallback_repl() {
+  const bool interactive = ::isatty(STDIN_FILENO) != 0;
+  if (interactive) {
+    std::cout << "haql-rs chat (line mode — pipe a TTY for the full TUI)\n"
+              << "Type /help for commands, /exit to quit.\n";
+  }
+  std::vector<ChatMsg> history = load_chat_history();
+  std::string model_override;
+  std::string file_ctx;
+  std::string api_key = (std::getenv("HAQL_API_KEY") != nullptr)
+                            ? std::getenv("HAQL_API_KEY")
+                            : "";
+  std::string line;
+  while (true) {
+    if (interactive) {
+      std::cout << "\nhaql> " << std::flush;
+    }
+    if (!std::getline(std::cin, line)) {
+      break;
+    }
+    const std::string input = trim_ws(line);
+    if (input.empty()) {
+      continue;
+    }
+    if (input == "/exit" || input == "/quit" || input == "/q") {
+      break;
+    }
+    if (input == "/help" || input == "/?") {
+      std::cout << kSlashHelp << "\n";
+      continue;
+    }
+    if (input == "/clear") {
+      history.clear();
+      continue;
+    }
+    if (input == "/status") {
+      ParsedArgs args;
+      cmd_status(args);
+      continue;
+    }
+    if (input == "/hwid") {
+      std::cout << license::get_hwid() << "\n";
+      continue;
+    }
+    if (starts_with(input, "/license")) {
+      const std::string tail = trim_ws(input.substr(8));
+      if (!tail.empty()) {
+        std::string msg;
+        save_license_key(tail, msg);
+        std::cout << msg << "\n";
+      } else {
+        ParsedArgs args;
+        cmd_license(args);
+      }
+      continue;
+    }
+    if (input == "/rag") {
+      std::cout << list_rag_docs();
+      continue;
+    }
+    if (input == "/history") {
+      std::cout << "history: " << history.size() << " messages (" +
+                       history_path() + ")\n";
+      continue;
+    }
+    if (starts_with(input, "/model")) {
+      const std::string tail = trim_ws(input.substr(6));
+      if (tail.empty()) {
+        std::cout << "model: "
+                  << detect_provider(api_key, model_override).model << "\n";
+      } else {
+        model_override = tail;
+        std::cout << "model set to " << model_override << " (session)\n";
+      }
+      continue;
+    }
+    if (starts_with(input, "/key")) {
+      const std::string tail = trim_ws(input.substr(4));
+      if (tail.empty()) {
+        std::cout << (api_key.empty() ? "HAQL_API_KEY not set\n"
+                                      : "HAQL_API_KEY set (" +
+                                            std::to_string(api_key.size()) +
+                                            " chars)\n");
+      } else {
+        api_key = tail;
+        ::setenv("HAQL_API_KEY", api_key.c_str(), 1);
+        std::cout << "API key set for this session.\n";
+      }
+      continue;
+    }
+    if (starts_with(input, "/run ") || input == "/run" ||
+        starts_with(input, "/predict ") || input == "/predict" ||
+        starts_with(input, "/validate ") || input == "/validate") {
+      const std::string::size_type space = input.find(' ');
+      const std::string slash_cmd =
+          (space == std::string::npos) ? input : input.substr(0, space);
+      const std::string tail = (space == std::string::npos)
+                                   ? ""
+                                   : trim_ws(input.substr(space + 1));
+      std::string detail;
+      std::string hwid;
+      if (!licensed_ok(detail, hwid)) {
+        std::cout << slash_cmd.substr(1) << " requires a valid license.\n"
+                  << detail << "\n";
+        continue;
+      }
+      run_subcommand(slash_cmd.substr(1), tokenize(tail));
+      continue;
+    }
+    if (!input.empty() && input[0] == '/') {
+      std::cout << "unknown command (try /help)\n";
+      continue;
+    }
+    if (starts_with(input, "!read ")) {
+      file_ctx = "File:\n" + read_user_file(trim_ws(input.substr(6)));
+      std::cout << "attached (" << file_ctx.size() << " chars)\n";
+      continue;
+    }
+    if (!input.empty() && input[0] == '!') {
+      std::string shell = input.substr(1);
+      if (starts_with(input, "!run ")) {
+        const char* bin = std::getenv("HAQL_BIN");
+        const std::string bin_str =
+            (bin != nullptr && *bin != '\0') ? bin : "./build/src/haql-rs";
+        shell = bin_str + " " + trim_ws(input.substr(5));
+      }
+      int code = 0;
+      const std::string out = run_shell_capture(shell, code);
+      std::cout << out << "[exit " << code << "]\n";
+      continue;
+    }
+    // Free text -> AI.
+    {
+      std::string detail;
+      std::string hwid;
+      if (!licensed_ok(detail, hwid)) {
+        std::cout << "chat requires a valid license.\n" << detail << "\n";
+        continue;
+      }
+      if (api_key.empty()) {
+        std::cout << "HAQL_API_KEY not set.\n";
+        continue;
+      }
+      std::string question = input;
+      if (!file_ctx.empty()) {
+        question += "\n\n[Context:\n" + file_ctx + "\n]";
+        file_ctx.clear();
+      }
+      const std::string rag = match_rag(question);
+      if (!rag.empty()) {
+        question += "\n\n[Relevant reference:\n" + rag + "\n]";
+      }
+      history.push_back(ChatMsg{"user", question});
+      const Provider prov = detect_provider(api_key, model_override);
+      std::cout << "\n" << kBoldMagenta << "haql-rs" << kReset << "\n"
+                << std::flush;
+      std::string answer;
+      const AiResult res =
+          ai_stream(api_key, prov, history,
+                    [&](const std::string& delta) {
+                      answer += delta;
+                      std::cout << delta << std::flush;
+                    },
+                    []() {}, false);
+      std::cout << "\n";
+      if (res.cancelled) {
+        history.push_back(ChatMsg{"assistant", answer + "\n[cancelled]"});
+      } else if (res.ok) {
+        history.push_back(ChatMsg{"assistant", res.text});
+      } else {
+        std::cout << kRed << res.error << kReset << "\n";
+        history.pop_back();
+      }
+      save_chat_history(history);
+    }
+  }
+  save_chat_history(history);
+  if (interactive) {
+    std::cout << "bye\n";
+  }
+}
+#endif
+
+}  // namespace
+}  // namespace haql
+
+namespace haql {
+int cmd_repl() {
+#if defined(_WIN32)
+  return windows_line_repl();
+#else
+  const char* no_tui = std::getenv("HAQL_NO_TUI");
+  const bool tty = ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0;
+  if (!tty || (no_tui != nullptr && *no_tui != '\0' && no_tui[0] != '0')) {
+    fallback_repl();
+    return 0;
+  }
+  Tui tui;
+  return tui.run();
+#endif
+}
+}  // namespace haql
