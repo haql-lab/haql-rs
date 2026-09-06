@@ -475,34 +475,200 @@ namespace {
 }
 
 // ── AI provider ─────────────────────────────────────────────────────────
+[[maybe_unused]] std::string lower_of(const std::string& str);  // defined below
+
 struct Provider {
+  std::string name;  // "openai", "deepseek", ... or "unknown"/"custom"
   std::string url;
   std::string model;
-  bool anthropic = true;
+  bool anthropic = false;  // true = native Anthropic protocol
 };
 
+[[maybe_unused]] bool provider_by_name(const std::string& name,
+                                       Provider& out) {
+  if (name == "anthropic") {
+    out = Provider{"anthropic", "https://api.anthropic.com/v1/messages",
+                   "claude-sonnet-4-20250514", true};
+    return true;
+  }
+  if (name == "openai") {
+    out = Provider{"openai", "https://api.openai.com/v1/chat/completions",
+                   "gpt-4o", false};
+    return true;
+  }
+  if (name == "deepseek") {
+    out = Provider{"deepseek", "https://api.deepseek.com/chat/completions",
+                   "deepseek-chat", false};
+    return true;
+  }
+  if (name == "openrouter") {
+    out = Provider{"openrouter",
+                   "https://openrouter.ai/api/v1/chat/completions",
+                   "anthropic/claude-sonnet-4", false};
+    return true;
+  }
+  if (name == "groq") {
+    out = Provider{"groq", "https://api.groq.com/openai/v1/chat/completions",
+                   "llama-3.3-70b-versatile", false};
+    return true;
+  }
+  if (name == "xai") {
+    out = Provider{"xai", "https://api.x.ai/v1/chat/completions", "grok-3",
+                   false};
+    return true;
+  }
+  if (name == "gemini") {
+    out = Provider{
+        "gemini",
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
+        "gemini-2.0-flash", false};
+    return true;
+  }
+  if (name == "mistral") {
+    out = Provider{"mistral", "https://api.mistral.ai/v1/chat/completions",
+                   "mistral-large-latest", false};
+    return true;
+  }
+  if (name == "perplexity") {
+    out = Provider{"perplexity", "https://api.perplexity.ai/chat/completions",
+                   "sonar", false};
+    return true;
+  }
+  if (name == "fireworks") {
+    out = Provider{"fireworks",
+                   "https://api.fireworks.ai/inference/v1/chat/completions",
+                   "accounts/fireworks/models/llama-v3p1-70b-instruct", false};
+    return true;
+  }
+  if (name == "huggingface") {
+    out = Provider{"huggingface",
+                   "https://router.huggingface.co/v1/chat/completions",
+                   "meta-llama/Llama-3.3-70B-Instruct", false};
+    return true;
+  }
+  if (name == "nvidia") {
+    out = Provider{"nvidia",
+                   "https://integrate.api.nvidia.com/v1/chat/completions",
+                   "meta/llama-3.3-70b-instruct", false};
+    return true;
+  }
+  return false;
+}
+
+[[maybe_unused]] std::string provider_list() {
+  return "anthropic, openai, deepseek, openrouter, groq, xai, gemini, "
+         "mistral, perplexity, fireworks, huggingface, nvidia";
+}
+
+[[maybe_unused]] bool is_hex_str(const std::string& str) {
+  if (str.empty()) {
+    return false;
+  }
+  for (char ch : str) {
+    const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') ||
+                     (ch >= 'A' && ch <= 'F');
+    if (!hex) {
+      return false;
+    }
+  }
+  return true;
+}
+
+[[maybe_unused]] bool is_alnum_str(const std::string& str) {
+  if (str.empty()) {
+    return false;
+  }
+  for (char ch : str) {
+    const bool alnum = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') ||
+                       (ch >= 'A' && ch <= 'Z');
+    if (!alnum) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Auto-map a key to its provider. Unambiguous shapes win; several vendors
+// share the `sk-` prefix, so DeepSeek is guessed by `sk-` + 32 hex chars
+// while anything else `sk-` stays OpenAI. Explicit /provider, HAQL_PROVIDER
+// or HAQL_BASE_URL always win over guessing.
 [[maybe_unused]] Provider detect_provider(const std::string& key,
-                                          const std::string& override_model) {
+                                          const std::string& override_model,
+                                          const std::string& override_pname) {
+  std::string forced = trim_ws(override_pname);
+  if (forced.empty()) {
+    const char* penv = std::getenv("HAQL_PROVIDER");
+    if (penv != nullptr) {
+      forced = trim_ws(penv);
+    }
+  }
+  if (!forced.empty()) {
+    Provider prov;
+    if (provider_by_name(lower_of(forced), prov)) {
+      if (!override_model.empty()) {
+        prov.model = override_model;
+      } else {
+        const char* menv = std::getenv("HAQL_MODEL");
+        if (menv != nullptr && *menv != '\0') {
+          prov.model = menv;
+        }
+      }
+      return prov;
+    }
+    return Provider{"unknown(" + forced + ")", "", "", false};
+  }
+  const char* base_env = std::getenv("HAQL_BASE_URL");
+  const std::string base =
+      (base_env != nullptr) ? trim_ws(base_env) : "";
+  if (!base.empty()) {
+    const char* menv = std::getenv("HAQL_MODEL");
+    std::string model = override_model;
+    if (model.empty()) {
+      model = (menv != nullptr && *menv != '\0') ? menv : "gpt-4o";
+    }
+    return Provider{"custom", base, model, false};
+  }
   Provider prov;
+  bool matched = true;
+  const std::string rest =
+      starts_with(key, "sk-") ? key.substr(3) : "";
   if (starts_with(key, "sk-ant-")) {
-    prov.url = "https://api.anthropic.com/v1/messages";
-    prov.model = "claude-sonnet-4-20250514";
-    prov.anthropic = true;
+    provider_by_name("anthropic", prov);
   } else if (starts_with(key, "sk-or-")) {
-    prov.url = "https://openrouter.ai/api/v1/chat/completions";
-    prov.model = "anthropic/claude-sonnet-4";
-    prov.anthropic = false;
+    provider_by_name("openrouter", prov);
   } else if (starts_with(key, "gsk_")) {
-    prov.url = "https://api.groq.com/openai/v1/chat/completions";
-    prov.model = "llama-3.3-70b-versatile";
-    prov.anthropic = false;
+    provider_by_name("groq", prov);
+  } else if (starts_with(key, "xai-")) {
+    provider_by_name("xai", prov);
+  } else if (starts_with(key, "pplx-")) {
+    provider_by_name("perplexity", prov);
+  } else if (starts_with(key, "fw_")) {
+    provider_by_name("fireworks", prov);
+  } else if (starts_with(key, "hf_")) {
+    provider_by_name("huggingface", prov);
+  } else if (starts_with(key, "nvapi-")) {
+    provider_by_name("nvidia", prov);
+  } else if (starts_with(key, "AIza")) {
+    provider_by_name("gemini", prov);
+  } else if (key.size() == 32 && is_alnum_str(key)) {
+    provider_by_name("mistral", prov);  // bare 32-char keys
+  } else if (!rest.empty() && rest.size() == 32 && is_hex_str(rest)) {
+    provider_by_name("deepseek", prov);  // sk- + 32 hex
+  } else if (starts_with(key, "sk-")) {
+    provider_by_name("openai", prov);
   } else {
-    prov.url = "https://api.openai.com/v1/chat/completions";
-    prov.model = "gpt-4o";
-    prov.anthropic = false;
+    matched = false;
+  }
+  if (!matched) {
+    return Provider{"unknown", "", "", false};
   }
   if (!override_model.empty()) {
     prov.model = override_model;
+  } else {
+    const char* menv = std::getenv("HAQL_MODEL");
+    if (menv != nullptr && *menv != '\0') {
+      prov.model = menv;
+    }
   }
   return prov;
 }
@@ -860,6 +1026,7 @@ struct ChatMsg {
     "  /license [key]    show HWID / paste HAQL1. key\n"
     "  /hwid             print this machine HWID\n"
     "  /model [name]     show or override AI model (session)\n"
+    "  /provider [name]  show or set AI provider (auto-detected from key)\n"
     "  /key [value]      show API key status or set for session\n"
     "  /rag              list reference docs\n"
     "  /clear            clear transcript\n"
@@ -1363,6 +1530,7 @@ class Tui {
   std::vector<ChatMsg> chat_history_;
   std::string api_key_;
   std::string model_override_;
+  std::string provider_override_;
   std::string pending_file_ctx_;
   bool licensed_ = false;
   std::string license_detail_;
@@ -1405,13 +1573,18 @@ class Tui {
   }
 
   std::string model_name() const {
+    if (api_key_.empty() && provider_override_.empty()) {
+      return "no-key";
+    }
+    const Provider prov =
+        detect_provider(api_key_, model_override_, provider_override_);
+    if (prov.url.empty()) {
+      return prov.name + " — /provider to set";
+    }
     if (!model_override_.empty()) {
       return model_override_;
     }
-    if (api_key_.empty()) {
-      return "no-key";
-    }
-    return detect_provider(api_key_, model_override_).model;
+    return prov.model;
   }
 
   // — rendering —
@@ -1946,9 +2119,10 @@ class Tui {
     }
     static const char* kCmds[] = {"/run",     "/predict", "/validate",
                                   "/status",  "/license", "/hwid",
-                                  "/model",   "/key",     "/rag",
-                                  "/clear",   "/help",    "/exit",
-                                  "/quit",    "/history", "/sample"};
+                                  "/model",   "/provider", "/key",
+                                  "/rag",     "/clear",   "/help",
+                                  "/exit",    "/quit",    "/history",
+                                  "/sample"};
     const std::string frag = input_;
     const char* match = nullptr;
     int count = 0;
@@ -2083,6 +2257,28 @@ class Tui {
       }
       return false;
     }
+    if (cmd == "/provider") {
+      if (tail.empty()) {
+        const Provider prov = detect_provider(api_key_, model_override_,
+                                              provider_override_);
+        push('s', "provider: " + prov.name +
+                      (prov.url.empty() ? "" : " (" + prov.url + ")") +
+                      "\nknown: " + provider_list() +
+                      "\n(vendors sharing the sk- prefix are guessed — "
+                      "override if wrong)");
+      } else {
+        Provider prov;
+        if (provider_by_name(lower_of(tail), prov)) {
+          provider_override_ = lower_of(tail);
+          push('s', "provider set to " + provider_override_ + " (" +
+                        prov.url + ", session only)");
+        } else {
+          push('e', "unknown provider: " + tail +
+                        "\nknown: " + provider_list());
+        }
+      }
+      return false;
+    }
     if (cmd == "/key") {
       if (tail.empty()) {
         if (api_key_.empty()) {
@@ -2205,7 +2401,15 @@ class Tui {
       question += "\n\n[Relevant reference:\n" + rag + "\n]";
     }
     chat_history_.push_back(ChatMsg{"user", question});
-    const Provider prov = detect_provider(api_key_, model_override_);
+    const Provider prov =
+        detect_provider(api_key_, model_override_, provider_override_);
+    if (prov.url.empty()) {
+      push('e', "cannot map this key to a provider (" + prov.name +
+                    ").\nSet one explicitly: /provider <name>\nknown: " +
+                    provider_list());
+      chat_history_.pop_back();
+      return;
+    }
 
     push('a', "");
     Entry& live = transcript_.back();
@@ -2252,6 +2456,7 @@ void fallback_repl() {
   }
   std::vector<ChatMsg> history = load_chat_history();
   std::string model_override;
+  std::string provider_override;
   std::string file_ctx;
   std::string api_key = (std::getenv("HAQL_API_KEY") != nullptr)
                             ? std::getenv("HAQL_API_KEY")
@@ -2312,11 +2517,35 @@ void fallback_repl() {
     if (starts_with(input, "/model")) {
       const std::string tail = trim_ws(input.substr(6));
       if (tail.empty()) {
+        const Provider cur =
+            detect_provider(api_key, model_override, provider_override);
         std::cout << "model: "
-                  << detect_provider(api_key, model_override).model << "\n";
+                  << (cur.url.empty() ? cur.name + " — /provider to set"
+                                      : cur.model)
+                  << "\n";
       } else {
         model_override = tail;
         std::cout << "model set to " << model_override << " (session)\n";
+      }
+      continue;
+    }
+    if (starts_with(input, "/provider")) {
+      const std::string tail = trim_ws(input.substr(9));
+      if (tail.empty()) {
+        const Provider cur =
+            detect_provider(api_key, model_override, provider_override);
+        std::cout << "provider: " + cur.name +
+                         (cur.url.empty() ? "" : " (" + cur.url + ")") +
+                         "\nknown: " + provider_list() + "\n";
+      } else {
+        Provider named;
+        if (provider_by_name(lower_of(tail), named)) {
+          provider_override = lower_of(tail);
+          std::cout << "provider set to " << provider_override << " (session)\n";
+        } else {
+          std::cout << "unknown provider: " << tail
+                    << "\nknown: " + provider_list() + "\n";
+        }
       }
       continue;
     }
@@ -2397,7 +2626,15 @@ void fallback_repl() {
         question += "\n\n[Relevant reference:\n" + rag + "\n]";
       }
       history.push_back(ChatMsg{"user", question});
-      const Provider prov = detect_provider(api_key, model_override);
+      const Provider prov =
+          detect_provider(api_key, model_override, provider_override);
+      if (prov.url.empty()) {
+        std::cout << "cannot map this key to a provider (" << prov.name
+                  << ") — set one: /provider <name>\nknown: "
+                  << provider_list() << "\n";
+        history.pop_back();
+        continue;
+      }
       std::cout << "\n" << kBoldMagenta << "haql-rs" << kReset << "\n"
                 << std::flush;
       std::string answer;
