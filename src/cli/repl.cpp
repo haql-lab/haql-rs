@@ -62,6 +62,13 @@ namespace {
 [[maybe_unused]] constexpr const char* kCyan = "\033[36m";
 [[maybe_unused]] constexpr const char* kAltOn = "\033[?1049h\033[H";
 [[maybe_unused]] constexpr const char* kAltOff = "\033[?1049l";
+[[maybe_unused]] constexpr const char* kMark = "◉";  // pore dot: brand mark
+
+// Reservoir mini-logo: oil drop over strata. Magenta drop, dim layers.
+[[maybe_unused]] std::string logo_block() {
+  return std::string(kMagenta) + "    ▄\n   ███\n  █████\n   ▀▀▀\n" + kReset +
+         std::string(kDim) + " ─────────\n ─────────" + kReset;
+}
 
 // ── Small helpers ───────────────────────────────────────────────────────
 [[maybe_unused]] std::string trim_ws(const std::string& str) {
@@ -1266,7 +1273,7 @@ struct ToolCall {
 #if defined(_WIN32)
 // ── Windows: plain line loop ────────────────────────────────────────────
 [[maybe_unused]] int windows_line_repl() {
-  std::cout << "haql-rs chat (line mode — full TUI needs a POSIX terminal)\n"
+  std::cout << "◉ haql-rs chat (line mode — full TUI needs a POSIX terminal)\n"
             << "Type /help for commands, /exit to quit.\n";
   std::vector<ChatMsg> history = load_chat_history();
   std::string line;
@@ -1805,7 +1812,8 @@ class Tui {
     license_detail_ = detail;
     hwid_ = hwid;
     push('s',
-         std::string("haql-rs v0.1.6  ·  C++20  ·  PINN Reservoir Engine\n") +
+         logo_block() + "\n" +
+             std::string("haql-rs v0.1.6  ·  C++20  ·  PINN Reservoir Engine\n") +
              (licensed_ ? std::string("Licensed: ") + license_detail_
                         : std::string("Unlicensed — /license to activate "
                                        "(HWID: ") +
@@ -2001,7 +2009,7 @@ class Tui {
     // Header.
     {
       std::ostringstream left;
-      left << kBoldMagenta << "haql-rs" << kReset << kDim << "  /  " << kReset
+      left << kBoldMagenta << kMark << " haql-rs" << kReset << kDim << "  /  " << kReset
            << model_name() << kDim << "  ─  " << kReset << license_short();
       const std::size_t left_w = visible_len(left.str());
       std::string pad;
@@ -2878,7 +2886,7 @@ class Tui {
 void fallback_repl() {
   const bool interactive = ::isatty(STDIN_FILENO) != 0;
   if (interactive) {
-    std::cout << "haql-rs chat (line mode — pipe a TTY for the full TUI)\n"
+    std::cout << "◉ haql-rs chat (line mode — pipe a TTY for the full TUI)\n"
               << "Type /help for commands, /exit to quit.\n";
   }
   std::vector<ChatMsg> history = load_chat_history();
