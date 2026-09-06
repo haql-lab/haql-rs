@@ -62,12 +62,16 @@ namespace {
 [[maybe_unused]] constexpr const char* kCyan = "\033[36m";
 [[maybe_unused]] constexpr const char* kAltOn = "\033[?1049h\033[H";
 [[maybe_unused]] constexpr const char* kAltOff = "\033[?1049l";
-[[maybe_unused]] constexpr const char* kMark = "◉";  // pore dot: brand mark
+[[maybe_unused]] constexpr const char* kMark = "≡";  // strata: brand mark
 
-// Reservoir mini-logo: oil drop over strata. Magenta drop, dim layers.
+// Reservoir mini-logo: layered strata cut by a vertical wellbore.
 [[maybe_unused]] std::string logo_block() {
-  return std::string(kMagenta) + "    ▄\n   ███\n  █████\n   ▀▀▀\n" + kReset +
-         std::string(kDim) + " ─────────\n ─────────" + kReset;
+  const std::string layer = std::string(kDim) + " ━━━";
+  const std::string layer2 = std::string(kDim) + " ───";
+  const std::string well = std::string(kBoldMagenta) + "┃" + kReset;
+  return layer + well + std::string(kDim) + "━━━━━━" + kReset + "\n" +
+         layer2 + well + std::string(kDim) + "──────" + kReset + "\n" + layer +
+         well + std::string(kDim) + "━━━━━━" + kReset;
 }
 
 // ── Small helpers ───────────────────────────────────────────────────────

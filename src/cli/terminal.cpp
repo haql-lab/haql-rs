@@ -138,7 +138,7 @@ void Terminal::banner() {
   std::cout << MAGENTA << DIM << "  ─── Physics-Informed Neural Network for Reservoir Simulation ───"
              << RESET << "\n";
   // version line like Claude Code — dim, right under banner
-  std::cout << DIM << "  " << RESET << MAGENTA << BOLD << "◉ " << RESET << DIM
+  std::cout << DIM << "  " << RESET << MAGENTA << BOLD << "≡ " << RESET << DIM
             << "haql v0.1.0  ·  C++20  ·  PINN Reservoir Engine"
             << "  ·  " << DIM << "https://github.com/No1MLEngineer/haql" << RESET << "\n\n";
 }
