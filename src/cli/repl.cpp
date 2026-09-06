@@ -509,7 +509,7 @@ struct Provider {
   }
   if (name == "groq") {
     out = Provider{"groq", "https://api.groq.com/openai/v1/chat/completions",
-                   "llama-3.3-70b-versatile", false};
+                   "openai/gpt-oss-120b", false};
     return true;
   }
   if (name == "xai") {
@@ -628,9 +628,9 @@ struct CatalogEntry {
             {"meta-llama/llama-3.3-70b-instruct", "open"}};
   }
   if (pname == "groq") {
-    return {{"llama-3.3-70b-versatile", "flagship"},
-            {"llama-3.1-8b-instant", "fastest"},
-            {"deepseek-r1-distill-llama-70b", "reasoning"}};
+    return {{"openai/gpt-oss-120b", "flagship"},
+            {"openai/gpt-oss-20b", "fast"},
+            {"allam-2-7b", "arabic, small"}};
   }
   if (pname == "xai") {
     return {{"grok-3", "flagship"}, {"grok-3-mini", "cheap + fast"}};
@@ -1316,8 +1316,9 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
         prov.anthropic ? ("x-api-key: " + api_key)
                        : ("Authorization: Bearer " + api_key);
     std::vector<std::string> arg_store = {
-        "curl",        "-sS",       "-N",        "-m",     "300",
-        "-X",          "POST",      prov.url,    "-H",     "Content-Type: application/json",
+        "curl",        "-sS",       "-N",        "-D",     "-",
+        "-m",          "300",       "-X",        "POST",   prov.url,
+        "-H",          "Content-Type: application/json",
         "-H",          auth_header, "-d",        "@-"};
     if (prov.anthropic) {
       arg_store.emplace_back("-H");
@@ -1357,6 +1358,7 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
 
   std::string pending;
   std::string answer;
+  std::string status_line;  // last seen HTTP status line (via -D -)
   char buf[4096];
   bool child_done = false;
   int child_status = 0;
@@ -1415,10 +1417,10 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
         break;
       }
       if (got == 0) {
-        // EOF: flush any trailing line, then reap.
+        // EOF: run the trailing fragment through the parser but KEEP it —
+        // a non-SSE error body is the only diagnostic we get.
         if (!pending.empty()) {
           handle_sse_line(pending, answer, on_token);
-          pending.clear();
         }
         pid_t seen = 0;
         do {
@@ -1439,6 +1441,9 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
         line_begin = newline + 1;
         if (!line.empty() && line.back() == '\r') {
           line.pop_back();
+        }
+        if (starts_with(line, "HTTP/")) {
+          status_line = line;  // response headers (-D -), kept for errors
         }
         handle_sse_line(line, answer, on_token);
       }
@@ -1470,9 +1475,21 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
     return res;
   }
   if (answer.empty()) {
-    res.error = pending.empty()
-                    ? "empty response from API"
-                    : "could not parse API response: " + pending.substr(0, 200);
+    std::string detail = trim_ws(pending);
+    if (detail.size() > 300) {
+      detail = detail.substr(0, 300) + "...";
+    }
+    if (!status_line.empty()) {
+      res.error = "API request failed (" + status_line + ")";
+      if (!detail.empty()) {
+        res.error += ": " + detail;
+      }
+      res.error += "\n(often a retired model id — run /model and pick again)";
+    } else if (detail.empty()) {
+      res.error = "empty response from API (no body, no stream)";
+    } else {
+      res.error = "could not parse API response: " + detail;
+    }
     return res;
   }
   res.ok = true;
