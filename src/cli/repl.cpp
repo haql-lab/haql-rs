@@ -724,6 +724,17 @@ struct CatalogEntry {
       forced = trim_ws(penv);
     }
   }
+  const char* base_env = std::getenv("HAQL_BASE_URL");
+  const std::string base =
+      (base_env != nullptr) ? trim_ws(base_env) : "";
+  if (!base.empty()) {
+    const char* menv = std::getenv("HAQL_MODEL");
+    std::string model = override_model;
+    if (model.empty()) {
+      model = (menv != nullptr && *menv != '\0') ? menv : "gpt-4o";
+    }
+    return Provider{"custom", base, model, false};
+  }
   if (forced.empty()) {
     std::string cfg_prov;
     std::string cfg_model_unused;
@@ -737,17 +748,6 @@ struct CatalogEntry {
       return prov;
     }
     return Provider{"unknown(" + forced + ")", "", "", false};
-  }
-  const char* base_env = std::getenv("HAQL_BASE_URL");
-  const std::string base =
-      (base_env != nullptr) ? trim_ws(base_env) : "";
-  if (!base.empty()) {
-    const char* menv = std::getenv("HAQL_MODEL");
-    std::string model = override_model;
-    if (model.empty()) {
-      model = (menv != nullptr && *menv != '\0') ? menv : "gpt-4o";
-    }
-    return Provider{"custom", base, model, false};
   }
   Provider prov;
   bool matched = true;
@@ -789,9 +789,18 @@ struct CatalogEntry {
 
 [[maybe_unused]] const char* kSystemPrompt =
     "You are haql, a PINN reservoir simulation assistant inside haql-rs. "
-    "2D two-phase oil-gas, SPE-1 benchmark matches FDM (4801/3840 psi). "
-    "Slash commands (!read, !run, /run, /predict, /validate, /status) run "
-    "locally; answer briefly and directly, no fluff.";
+    "2D two-phase oil-gas; SPE-1 FDM reference: injector 4801 psi, producer "
+    "3840 psi, producer Sg 8.6%. "
+    "You can run simulations yourself via tools. To use a tool, emit exactly "
+    "one line: TOOL: {\"name\":\"run_sim\",\"args\":\"-e 10 -n 500 --perm "
+    "100\"}. "
+    "Tools: run_sim (train+evaluate; args are haql-rs run flags such as "
+    "--perm/--phi/--pi/--inj/--prod; keep -e<=10 -n<=500 for speed), predict "
+    "(args e.g. --x 0.5 --y 0.5 --t 100 --dim), validate (args e.g. "
+    "--epochs 10). "
+    "After a tool result arrives, summarize pressures/Sg vs the FDM targets "
+    "briefly and compare what-if scenarios across runs. Max 3 tool calls per "
+    "question. Otherwise answer briefly, no fluff.";
 
 struct ChatMsg {
   std::string role;  // "user" | "assistant"
@@ -1131,6 +1140,106 @@ struct ChatMsg {
   return 2;
 }
 
+// ── Agent tools: the AI runs sims itself via TOOL: {...} lines ──────────
+struct ToolCall {
+  std::string name;
+  std::string args;
+};
+
+[[maybe_unused]] std::optional<ToolCall> parse_tool_call(
+    const std::string& text) {
+  std::string::size_type pos = 0;
+  while (true) {
+    pos = text.find("TOOL:", pos);
+    if (pos == std::string::npos) {
+      return std::nullopt;
+    }
+    if (pos == 0 || text[pos - 1] == '\n') {
+      break;
+    }
+    pos += 5;
+  }
+  const std::string frag = text.substr(pos);
+  const std::optional<std::string> name = extract_json_string(frag, "name");
+  if (!name.has_value() || name->empty()) {
+    return std::nullopt;
+  }
+  const std::optional<std::string> args = extract_json_string(frag, "args");
+  return ToolCall{trim_ws(*name), args.has_value() ? *args : ""};
+}
+
+// Agent runs stay quick: clamp epochs/interior, force quiet output.
+[[maybe_unused]] void clamp_agent_tokens(std::vector<std::string>& toks,
+                                         bool& clamped) {
+  clamped = false;
+  bool quiet = false;
+  for (const std::string& tok : toks) {
+    if (tok == "-q" || tok == "--quiet") {
+      quiet = true;
+    }
+  }
+  if (!quiet) {
+    toks.emplace_back("-q");
+  }
+  for (std::size_t idx = 0; idx < toks.size(); ++idx) {
+    const bool is_epochs = (toks[idx] == "-e" || toks[idx] == "--epochs");
+    const bool is_interior =
+        (toks[idx] == "-n" || toks[idx] == "--interior" || toks[idx] == "--n");
+    if ((!is_epochs && !is_interior) || idx + 1 >= toks.size()) {
+      continue;
+    }
+    int val = 0;
+    try {
+      val = std::stoi(toks[idx + 1]);
+    } catch (...) {
+      continue;
+    }
+    const int cap = is_epochs ? 50 : 2000;
+    if (val > cap) {
+      toks[idx + 1] = std::to_string(cap);
+      clamped = true;
+    }
+  }
+}
+
+[[maybe_unused]] std::string run_agent_tool(const ToolCall& tc, int& rc) {
+  std::string sub;
+  if (tc.name == "run_sim") {
+    sub = "run";
+  } else if (tc.name == "predict") {
+    sub = "predict";
+  } else if (tc.name == "validate") {
+    sub = "validate";
+  } else {
+    rc = 2;
+    return "unknown tool '" + tc.name +
+           "'. Available: run_sim, predict, validate.";
+  }
+  std::vector<std::string> toks = tokenize(tc.args);
+  bool clamped = false;
+  clamp_agent_tokens(toks, clamped);
+  std::ostringstream cap;
+  std::streambuf* old_out = std::cout.rdbuf(cap.rdbuf());
+  std::streambuf* old_err = std::cerr.rdbuf(cap.rdbuf());
+  rc = run_subcommand(sub, toks);
+  std::cout.rdbuf(old_out);
+  std::cerr.rdbuf(old_err);
+  std::string flat;
+  flat.reserve(cap.str().size());
+  for (char ch : cap.str()) {
+    if (ch != '\r') {
+      flat += ch;
+    }
+  }
+  if (flat.size() > 6000) {
+    flat = flat.substr(flat.size() - 6000);
+  }
+  if (clamped) {
+    flat += "\n[note: agent runs are clamped to -e 50 / -n 2000]";
+  }
+  return flat;
+}
+
 [[maybe_unused]] const char* kSlashHelp =
     "Commands:\n"
     "  /run [opts]       train two-phase PINN (e.g. /run -e 10 -n 500 -q)\n"
@@ -1150,7 +1259,9 @@ struct ChatMsg {
     "  !read <file>      attach file content to next question\n"
     "  !run <args>       run haql-rs binary, attach output to next question\n"
     "  !<shell>          run shell, show output\n"
-    "Free text asks the AI (needs HAQL_API_KEY).";
+    "Free text asks the AI (needs HAQL_API_KEY).\n"
+    "AI agent: ask in words (\"compare perm 100 vs 215\") — it runs sims "
+    "itself.";
 
 #if defined(_WIN32)
 // ── Windows: plain line loop ────────────────────────────────────────────
@@ -2544,8 +2655,16 @@ class Tui {
                     " chars) to the next question");
       return;
     }
-    if (starts_with(text, "!run ")) {
-      const std::string args = trim_ws(text.substr(5));
+    if (text == "!run" || starts_with(text, "!run ")) {
+      const std::string args =
+          (text == "!run") ? "" : trim_ws(text.substr(5));
+      if (args.empty()) {
+        push('s', "usage: !run <haql-rs args> — attach a run's output to the "
+                  "next question\n"
+                  "  e.g. !run -e 10 -n 500 -q\n"
+                  "  (to just train: /run -e 10 -n 500 -q)");
+        return;
+      }
       const char* bin = std::getenv("HAQL_BIN");
       const std::string bin_str =
           (bin != nullptr && *bin != '\0') ? bin : "./build/src/haql-rs";
@@ -2607,36 +2726,53 @@ class Tui {
     }
 
     push('a', "");
-    Entry& live = transcript_.back();
+    const std::size_t live_idx = transcript_.size() - 1;
     streaming_ = true;
-    spin_frame_ = 0;
-    render();
 
-    const AiResult res =
-        ai_stream(api_key_, prov, chat_history_,
-                  [&](const std::string& delta) {
-                    live.text += delta;
-                    render();
-                  },
-                  [&]() {
-                    ++spin_frame_;
-                    if (live.text.empty()) {
+    for (int round = 0; round < 3; ++round) {
+      spin_frame_ = 0;
+      render();
+      const AiResult res =
+          ai_stream(api_key_, prov, chat_history_,
+                    [&](const std::string& delta) {
+                      transcript_[live_idx].text += delta;
                       render();
-                    }
-                  },
-                  true);
+                    },
+                    [&]() {
+                      ++spin_frame_;
+                      if (transcript_[live_idx].text.empty()) {
+                        render();
+                      }
+                    },
+                    true);
+      if (res.cancelled) {
+        transcript_[live_idx].text += "\n[cancelled]";
+        chat_history_.push_back(
+            ChatMsg{"assistant", transcript_[live_idx].text});
+        break;
+      }
+      if (!res.ok) {
+        transcript_[live_idx].kind = 'e';
+        transcript_[live_idx].text = res.error;
+        chat_history_.pop_back();  // drop the failed user turn
+        break;
+      }
+      const std::optional<ToolCall> tool = parse_tool_call(res.text);
+      if (!tool.has_value() || round == 2) {
+        chat_history_.push_back(ChatMsg{"assistant", res.text});
+        break;
+      }
+      push('s', "⚙ " + tool->name + " `" + tool->args + "` — running…");
+      render();
+      int tool_code = 0;
+      const std::string tool_out = run_agent_tool(*tool, tool_code);
+      chat_history_.push_back(ChatMsg{"assistant", res.text});
+      chat_history_.push_back(
+          ChatMsg{"user", "[tool " + tool->name + " exit " +
+                              std::to_string(tool_code) + "]\n" + tool_out});
+    }
 
     streaming_ = false;
-    if (res.cancelled) {
-      live.text += "\n[cancelled]";
-      chat_history_.push_back(ChatMsg{"assistant", live.text});
-    } else if (res.ok) {
-      chat_history_.push_back(ChatMsg{"assistant", res.text});
-    } else {
-      live.kind = 'e';
-      live.text = res.error;
-      chat_history_.pop_back();  // drop the failed user turn
-    }
     save_chat_history(chat_history_);
     render();
   }
@@ -2839,12 +2975,19 @@ void fallback_repl() {
       continue;
     }
     if (!input.empty() && input[0] == '!') {
+      if (input == "!run") {
+        std::cout << "usage: !run <haql-rs args>  e.g. !run -e 10 -n 500 -q\n";
+        continue;
+      }
       std::string shell = input.substr(1);
       if (starts_with(input, "!run ")) {
         const char* bin = std::getenv("HAQL_BIN");
         const std::string bin_str =
             (bin != nullptr && *bin != '\0') ? bin : "./build/src/haql-rs";
         shell = bin_str + " " + trim_ws(input.substr(5));
+      } else {
+        std::cout << "usage: !run <haql-rs args>  e.g. !run -e 10 -n 500 -q\n";
+        continue;
       }
       int code = 0;
       const std::string out = run_shell_capture(shell, code);
@@ -2884,22 +3027,45 @@ void fallback_repl() {
       }
       std::cout << "\n" << kBoldMagenta << "haql-rs" << kReset << "\n"
                 << std::flush;
-      std::string answer;
-      const AiResult res =
-          ai_stream(api_key, prov, history,
-                    [&](const std::string& delta) {
-                      answer += delta;
-                      std::cout << delta << std::flush;
-                    },
-                    []() {}, false);
-      std::cout << "\n";
-      if (res.cancelled) {
-        history.push_back(ChatMsg{"assistant", answer + "\n[cancelled]"});
-      } else if (res.ok) {
-        history.push_back(ChatMsg{"assistant", res.text});
+      std::string full;
+      bool failed_turn = false;
+      for (int round = 0; round < 3; ++round) {
+        const AiResult res =
+            ai_stream(api_key, prov, history,
+                      [&](const std::string& delta) {
+                        full += delta;
+                        std::cout << delta << std::flush;
+                      },
+                      []() {}, false);
+        std::cout << "\n" << std::flush;
+        if (res.cancelled) {
+          full += "\n[cancelled]";
+          break;
+        }
+        if (!res.ok) {
+          std::cout << kRed << res.error << kReset << "\n";
+          failed_turn = true;
+          break;
+        }
+        const std::optional<ToolCall> tool = parse_tool_call(res.text);
+        if (!tool.has_value() || round == 2) {
+          break;
+        }
+        std::cout << "⚙ " << tool->name << " `" << tool->args << "` — running…"
+                  << std::flush;
+        int tool_code = 0;
+        const std::string tool_out = run_agent_tool(*tool, tool_code);
+        std::cout << " exit " << tool_code << "\n" << std::flush;
+        history.push_back(ChatMsg{"assistant", full});
+        full.clear();
+        history.push_back(
+            ChatMsg{"user", "[tool " + tool->name + " exit " +
+                                std::to_string(tool_code) + "]\n" + tool_out});
+      }
+      if (failed_turn) {
+        history.pop_back();  // drop the failed user turn
       } else {
-        std::cout << kRed << res.error << kReset << "\n";
-        history.pop_back();
+        history.push_back(ChatMsg{"assistant", full});
       }
       save_chat_history(history);
     }
