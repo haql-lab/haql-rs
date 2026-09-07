@@ -1,6 +1,7 @@
 #ifndef HAQL_CLI_CLI_H
 #define HAQL_CLI_CLI_H
 
+#include <sstream>
 #include <string>
 
 namespace haql {
@@ -74,6 +75,24 @@ int cmd_chat();
 int cmd_repl();
 int cmd_license(const ParsedArgs& args);
 int cmd_onboard();
+
+// One-line summary of the effective defaults for a bare `/run`, `/predict`
+// or `/validate` invocation (no args). The REPL announces this before
+// running so a bare command never executes silently.
+inline std::string describe_command_defaults(const std::string& sub) {
+  const ParsedArgs d;
+  std::ostringstream out;
+  if (sub == "predict") {
+    out << "--x " << d.x << " --y " << d.y << " --t " << d.t;
+  } else if (sub == "validate") {
+    out << "--epochs " << d.epochs << " --tolerance " << d.tolerance;
+  } else {
+    out << "-e " << d.epochs << " -n " << d.interior << " --boundary "
+        << d.boundary << " --initial " << d.initial << " --lr " << d.lr
+        << " --t-max " << d.t_max;
+  }
+  return out.str();
+}
 
 } // namespace haql
 

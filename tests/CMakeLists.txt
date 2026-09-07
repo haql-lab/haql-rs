@@ -7,6 +7,8 @@ set(TEST_SOURCES
   test_honesty.cpp
   test_threephase.cpp
   test_router.cpp
+  test_ai_response.cpp
+  test_command_defaults.cpp
 )
 
 foreach(TEST_FILE ${TEST_SOURCES})

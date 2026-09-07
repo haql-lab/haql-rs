@@ -60,6 +60,7 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/cli/run.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/repl.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/router.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/ai_response.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/predict.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/validate.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/status.h

@@ -10,6 +10,7 @@
 #include "haql/cli/cli.h"
 #include "haql/cli/predict.h"
 #include "haql/cli/router.h"
+#include "haql/cli/ai_response.h"
 #include "haql/cli/run.h"
 #include "haql/cli/status.h"
 #include "haql/cli/terminal.h"
@@ -1371,6 +1372,7 @@ struct AiResult {
   bool cancelled = false;
   std::string text;
   std::string error;
+  ApiErrorKind error_kind{ApiErrorKind::None};
   int http_code = 0;     // parsed from response status line, 0 = unknown
   int retry_after = 0;   // seconds from Retry-After header, 0 = absent
 };
@@ -1671,6 +1673,7 @@ AiResult ai_stream_with_system(
   res.retry_after = retry_after_secs;
   if (WIFEXITED(child_status) && WEXITSTATUS(child_status) != 0 &&
       answer.empty()) {
+    res.error_kind = ApiErrorKind::Transport;
     res.error = "curl exited with status " +
                 std::to_string(WEXITSTATUS(child_status)) +
                 " — check network / HAQL_API_KEY";
@@ -1680,25 +1683,13 @@ AiResult ai_stream_with_system(
     return res;
   }
   if (answer.empty()) {
-    std::string detail = trim_ws(pending);
-    if (detail.size() > 300) {
-      detail = detail.substr(0, 300) + "...";
-    }
-    if (res.http_code != 0) {
-      res.error =
-          "API request failed (HTTP " + std::to_string(res.http_code) + ")";
-      if (!detail.empty()) {
-        res.error += ": " + detail;
-      }
-      const std::string hint = http_hint(res.http_code);
-      if (!hint.empty()) {
-        res.error += "\n" + hint;
-      }
-    } else if (detail.empty()) {
-      res.error = "empty response from API (no body, no stream)";
-    } else {
-      res.error = "could not parse API response: " + detail;
-    }
+    // Explicit split: 2xx with an unparseable body is a ResponseParseError
+    // (never TransportError); non-2xx is a TransportError. Previously a 200
+    // with an unexpected schema fell into "API request failed (HTTP 200)".
+    const ApiError api_err = classify_empty_answer(
+        res.http_code, pending, http_hint(res.http_code));
+    res.error_kind = api_err.kind;
+    res.error = api_err.message;
     return res;
   }
   res.ok = true;
@@ -2585,6 +2576,20 @@ class Tui {
     return code;
   }
 
+  // Same as run_outside, plus a transcript receipt so no command ever
+  // returns to the prompt with zero output (the subcommand itself ran
+  // outside the alternate screen, leaving nothing in the transcript).
+  int run_outside_with_receipt(RawGuard& raw, const std::string& label,
+                               const std::function<int()>& fn) {
+    const int code = run_outside(raw, fn);
+    if (code == 0) {
+      push('s', label + " finished (exit 0).");
+    } else {
+      push('e', label + " failed (exit " + std::to_string(code) + ").");
+    }
+    return code;
+  }
+
   bool need_license(const char* what) {
     std::string detail;
     std::string hwid;
@@ -2689,7 +2694,7 @@ class Tui {
   }
 
   bool exec_validated_run_tokens(const std::vector<std::string>& toks_incl_sub,
-                                 RawGuard& raw) {
+                                 const std::string& label, RawGuard& raw) {
     if (toks_incl_sub.empty() || toks_incl_sub[0] != "run") {
       push('e', "translate produced a non-run command — refusing to exec.");
       return false;
@@ -2703,7 +2708,8 @@ class Tui {
     }
     std::vector<std::string> flag_toks(toks_incl_sub.begin() + 1,
                                        toks_incl_sub.end());
-    run_outside(raw, [flag_toks]() { return run_subcommand("run", flag_toks); });
+    run_outside_with_receipt(raw, label,
+                             [flag_toks]() { return run_subcommand("run", flag_toks); });
     return true;
   }
 
@@ -2727,7 +2733,7 @@ class Tui {
           push('e', "empty proposal — nothing to exec.");
           return true;
         }
-        exec_validated_run_tokens(toks, raw);
+        exec_validated_run_tokens(toks, "run " + flags, raw);
         return true;
       }
       if (is_no_answer(text)) {
@@ -2758,7 +2764,11 @@ class Tui {
           ask_ai(orig);
           return true;
         }
-        exec_validated_run_tokens(corrected, raw);
+        std::string corrected_label = "run";
+        for (std::size_t idx = 1; idx < corrected.size(); ++idx) {
+          corrected_label += " " + corrected[idx];
+        }
+        exec_validated_run_tokens(corrected, corrected_label, raw);
         return true;
       }
       if (is_no_answer(text)) {
@@ -2996,7 +3006,7 @@ class Tui {
         }
         return false;
       }
-      run_outside(raw, []() {
+      run_outside_with_receipt(raw, "/license", []() {
         ParsedArgs args;
         return cmd_license(args);
       });
@@ -3004,7 +3014,7 @@ class Tui {
       return false;
     }
     if (cmd == "/status") {
-      run_outside(raw, []() {
+      run_outside_with_receipt(raw, "/status", []() {
         ParsedArgs args;
         return cmd_status(args);
       });
@@ -3015,7 +3025,19 @@ class Tui {
         return false;
       }
       const std::string sub = cmd.substr(1);
-      run_outside(raw, [sub, toks]() { return run_subcommand(sub, toks); });
+      std::string label = cmd;
+      if (toks.empty()) {
+        // Bare `/run` runs with defaults (unlike bare `!run`, which only
+        // attaches output and therefore shows usage). Announce the defaults
+        // and record a completion receipt — never run silently.
+        label += " with no args — using defaults (" +
+                 describe_command_defaults(sub) + ")";
+        push('s', label + " — starting…");
+      } else {
+        label += " " + tail;
+      }
+      run_outside_with_receipt(raw, label,
+                               [sub, toks]() { return run_subcommand(sub, toks); });
       return false;
     }
     push('e', "unknown command: " + cmd + "  (try /help)");
@@ -3274,7 +3296,12 @@ void fallback_repl() {
           continue;
         }
         std::vector<std::string> flag_toks(ptoks.begin() + 1, ptoks.end());
-        run_subcommand("run", flag_toks);
+        const int confirmed_code = run_subcommand("run", flag_toks);
+        if (confirmed_code == 0) {
+          std::cout << "[haql] run finished (exit 0).\n";
+        } else {
+          std::cout << "[haql] run failed (exit " << confirmed_code << ").\n";
+        }
         continue;
       }
       if (routed.action == RouteAction::FuzzyPrompt) {
@@ -3307,7 +3334,13 @@ void fallback_repl() {
                       << detail << "\n";
             continue;
           }
-          run_subcommand(sub, flag_toks);
+          const int fuzzy_code = run_subcommand(sub, flag_toks);
+          if (fuzzy_code == 0) {
+            std::cout << "[haql] " << sub << " finished (exit 0).\n";
+          } else {
+            std::cout << "[haql] " << sub << " failed (exit " << fuzzy_code
+                      << ").\n";
+          }
         } else {
           std::cout << "ok — routing to chat (or Ctrl-C to stay).\n";
           // Fall through to chat handling below for the original input is
@@ -3476,7 +3509,21 @@ void fallback_repl() {
                   << detail << "\n";
         continue;
       }
-      run_subcommand(slash_cmd.substr(1), tokenize(tail));
+      if (tail.empty()) {
+        // Bare `/run` runs with defaults — announce them explicitly so the
+        // command never executes silently.
+        std::cout << "[haql] " << slash_cmd
+                  << " with no args — using defaults: "
+                  << describe_command_defaults(slash_cmd.substr(1)) << "\n";
+      }
+      const int run_code =
+          run_subcommand(slash_cmd.substr(1), tokenize(tail));
+      if (run_code == 0) {
+        std::cout << "[haql] " << slash_cmd << " finished (exit 0).\n";
+      } else {
+        std::cout << "[haql] " << slash_cmd << " failed (exit " << run_code
+                  << ").\n";
+      }
       continue;
     }
     if (!input.empty() && input[0] == '/') {
