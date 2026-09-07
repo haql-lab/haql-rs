@@ -190,7 +190,7 @@ void Terminal::banner() {
   // version line like Claude Code — dim, right under banner
   std::cout << DIM << "  " << RESET << MAGENTA << BOLD << "≡ " << RESET << DIM
             << "haql v0.1.0  ·  C++20  ·  PINN Reservoir Engine"
-            << "  ·  " << DIM << "https://github.com/No1MLEngineer/haql" << RESET << "\n\n";
+            << "  ·  " << DIM << "https://github.com/No1MLEngineer/haql-rs" << RESET << "\n\n";
 }
 
 // ── Onboarding (Claude Code-style welcome + license boxes) ───────────────

@@ -7,8 +7,8 @@ Zero-dependency C++20 PINN reservoir simulator. Binary: `build/src/haql-rs` (307
 ## 1. Install & Build
 
 ```bash
-git clone https://github.com/No1MLEngineer/haql.git
-cd haql
+git clone https://github.com/No1MLEngineer/haql-rs.git
+cd haql-rs
 mkdir -p build && cd build
 cmake .. -DCMAKE_BUILD_TYPE=Release   # -O0 is 4x slower
 cmake --build . -j$(nproc)
