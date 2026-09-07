@@ -6,6 +6,7 @@ set(TEST_SOURCES
   test_license.cpp
   test_honesty.cpp
   test_threephase.cpp
+  test_router.cpp
 )
 
 foreach(TEST_FILE ${TEST_SOURCES})

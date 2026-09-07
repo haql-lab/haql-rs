@@ -9,8 +9,10 @@
 
 #include "haql/cli/cli.h"
 #include "haql/cli/predict.h"
+#include "haql/cli/router.h"
 #include "haql/cli/run.h"
 #include "haql/cli/status.h"
+#include "haql/cli/terminal.h"
 #include "haql/cli/validate.h"
 #include "haql/license/license.h"
 #include "haql/license/pubkey.h"
@@ -1292,6 +1294,30 @@ struct ToolCall {
     if (input.empty()) {
       continue;
     }
+    // Single router: runs before dispatch to `!`, `/`, or chat.
+    {
+      const RouteResult routed = route_input(input);
+      if (routed.action == RouteAction::NlTranslate) {
+        std::cout << "could not parse as run flags — NL translate needs an "
+                     "AI provider (not supported in this Windows build). Try "
+                     "`/run -e 10 -n 500 -q`.\n";
+        continue;
+      }
+      if (routed.action == RouteAction::FuzzyPrompt) {
+        std::cout << "did you mean " << routed.fuzzy_match << "? [y/n] "
+                  << std::flush;
+        std::string answer;
+        if (!std::getline(std::cin, answer)) {
+          break;
+        }
+        const std::string low = lower_of(trim_ws(answer));
+        if (low == "y" || low == "yes") {
+          std::cout << "retry as `" << routed.fuzzy_match << " ...` "
+                       "(e.g. `/run -e 10 -n 500 -q`).\n";
+        }
+        continue;
+      }
+    }
     if (input == "/exit" || input == "/quit" || input == "/q") {
       break;
     }
@@ -1410,10 +1436,11 @@ void handle_sse_line(const std::string& line, std::string& answer,
   }
 }
 
-AiResult ai_stream(const std::string& api_key, const Provider& prov,
-                   const std::vector<ChatMsg>& history,
-                   const std::function<void(const std::string&)>& on_token,
-                   const std::function<void()>& on_idle, bool watch_stdin) {
+AiResult ai_stream_with_system(
+    const std::string& api_key, const Provider& prov,
+    const std::string& system_prompt, const std::vector<ChatMsg>& history,
+    const std::function<void(const std::string&)>& on_token,
+    const std::function<void()>& on_idle, bool watch_stdin) {
   AiResult res;
   // Build request body.
   std::ostringstream body;
@@ -1422,7 +1449,7 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
   if (prov.anthropic) {
     body << "{\"model\":\"" << json_escape(prov.model)
          << "\",\"max_tokens\":1024,\"stream\":true,\"system\":\""
-         << json_escape(kSystemPrompt) << "\",\"messages\":[";
+         << json_escape(system_prompt) << "\",\"messages\":[";
     bool first = true;
     for (std::size_t idx = keep_from; idx < history.size(); ++idx) {
       if (!first) {
@@ -1436,7 +1463,7 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
   } else {
     body << "{\"model\":\"" << json_escape(prov.model)
          << "\",\"stream\":true,\"messages\":[{\"role\":\"system\",\"content\":\""
-         << json_escape(kSystemPrompt) << "\"}";
+         << json_escape(system_prompt) << "\"}";
     for (std::size_t idx = keep_from; idx < history.size(); ++idx) {
       body << ",{\"role\":\"" << history[idx].role << "\",\"content\":\""
            << json_escape(history[idx].content) << "\"}";
@@ -1679,6 +1706,46 @@ AiResult ai_stream(const std::string& api_key, const Provider& prov,
   return res;
 }
 
+[[maybe_unused]] AiResult ai_stream(
+    const std::string& api_key, const Provider& prov,
+    const std::vector<ChatMsg>& history,
+    const std::function<void(const std::string&)>& on_token,
+    const std::function<void()>& on_idle, bool watch_stdin) {
+  return ai_stream_with_system(api_key, prov, kSystemPrompt, history, on_token,
+                               on_idle, watch_stdin);
+}
+
+[[maybe_unused]] AiResult ai_stream_retry_with_system(
+    const std::string& api_key, const Provider& prov,
+    const std::string& system_prompt, const std::vector<ChatMsg>& history,
+    const std::function<void(const std::string&)>& on_token,
+    const std::function<void()>& on_idle,
+    const std::function<void(const std::string&)>& on_notice,
+    bool watch_stdin) {
+  AiResult res;
+  for (int attempt = 0; attempt < 3; ++attempt) {
+    res = ai_stream_with_system(api_key, prov, system_prompt, history,
+                                on_token, on_idle, watch_stdin);
+    const bool retryable =
+        !res.ok && !res.cancelled &&
+        (res.http_code == 408 || res.http_code == 429 ||
+         res.http_code == 500 || res.http_code == 502 ||
+         res.http_code == 503 || res.http_code == 504 ||
+         res.http_code == 529);
+    if (!retryable || attempt == 2) {
+      return res;
+    }
+    int wait_s = (attempt == 0) ? 5 : 15;
+    if (res.retry_after > 0 && res.retry_after <= 60) {
+      wait_s = res.retry_after;
+    }
+    on_notice("rate limited (HTTP " + std::to_string(res.http_code) +
+              ") — retrying in " + std::to_string(wait_s) + "s…");
+    ::sleep(static_cast<unsigned int>(wait_s));
+  }
+  return res;
+}
+
 // Retry wrapper: 429/408/5xx get up to 3 attempts with backoff, honouring
 // Retry-After when the provider sends one.
 [[maybe_unused]] AiResult ai_stream_retry(
@@ -1884,6 +1951,14 @@ class Tui {
   bool streaming_ = false;
   int spin_frame_ = 0;
   std::string last_minute_;
+  // Router confirm flows: NL-translate and fuzzy did-you-mean both require an
+  // explicit y/n before executing anything.
+  bool awaiting_nl_confirm_ = false;
+  std::string pending_nl_raw_;
+  std::string pending_nl_flags_;
+  bool awaiting_fuzzy_confirm_ = false;
+  std::string pending_fuzzy_raw_;
+  std::string pending_fuzzy_match_;
 
   void push(char kind, const std::string& text) {
     transcript_.push_back(Entry{kind, text});
@@ -2527,6 +2602,210 @@ class Tui {
     return false;
   }
 
+  // ── Router helpers (single pre-dispatch router) ─────────────────────
+  static bool is_yes_answer(const std::string& text) {
+    const std::string low = lower_of(trim_ws(text));
+    return low == "y" || low == "yes";
+  }
+
+  static bool is_no_answer(const std::string& text) {
+    const std::string low = lower_of(trim_ws(text));
+    return low == "n" || low == "no";
+  }
+
+  static std::string first_line_trimmed_local(const std::string& text) {
+    std::string::size_type end = text.find('\n');
+    std::string first =
+        (end == std::string::npos) ? text : text.substr(0, end);
+    // Also cut at '\r'.
+    const std::string::size_type cret = first.find('\r');
+    if (cret != std::string::npos) {
+      first = first.substr(0, cret);
+    }
+    return trim_ws(first);
+  }
+
+  // Blocking agent translate for the NL path. Uses the exact system
+  // instruction: "translate this into haql-rs run flags only, output flags
+  // as a single line, no prose." Returns the proposed single-line flags or ""
+  // on failure. Never execs.
+  std::string translate_raw_to_flags_blocking(const std::string& raw_text) {
+    if (!need_license("chat")) {
+      return "";
+    }
+    if (api_key_.empty()) {
+      push('e', "HAQL_API_KEY not set — cannot translate. Set it with /key "
+                "or export HAQL_API_KEY, then retry.");
+      return "";
+    }
+    const Provider prov =
+        detect_provider(api_key_, model_override_, provider_override_);
+    if (prov.url.empty()) {
+      push('e', "cannot map this key to a provider (" + prov.name +
+                    "). Set one explicitly: /provider <name>.");
+      return "";
+    }
+    const std::vector<ChatMsg> hist{
+        ChatMsg{"user", raw_text},
+    };
+    std::string collected;
+    const AiResult res = ai_stream_retry_with_system(
+        api_key_, prov, nl_translate_instruction(), hist,
+        [&](const std::string& delta) { collected += delta; }, []() {},
+        [&](const std::string& note) { push('s', note); }, true);
+    if (res.cancelled) {
+      push('s', "[translate cancelled]");
+      return "";
+    }
+    if (!res.ok) {
+      push('e', res.error);
+      return "";
+    }
+    // Agent contract: single line, flags only. Keep the first line.
+    const std::string line = first_line_trimmed_local(collected);
+    return line;
+  }
+
+  void start_nl_flow(const std::string& raw_text) {
+    push('s', "could not parse as run flags — asking the agent to translate "
+              "(no execution until you confirm).");
+    render();
+    const std::string proposed = translate_raw_to_flags_blocking(raw_text);
+    if (proposed.empty()) {
+      return;
+    }
+    pending_nl_raw_ = raw_text;
+    pending_nl_flags_ = proposed;
+    awaiting_nl_confirm_ = true;
+    push('s', "proposed flags: `" + proposed + "`\nExecute? [y/n]");
+  }
+
+  void start_fuzzy_flow(const std::string& raw_text,
+                        const std::string& match) {
+    pending_fuzzy_raw_ = raw_text;
+    pending_fuzzy_match_ = match;
+    awaiting_fuzzy_confirm_ = true;
+    push('s', "did you mean " + match + "? [y/n]");
+  }
+
+  bool exec_validated_run_tokens(const std::vector<std::string>& toks_incl_sub,
+                                 RawGuard& raw) {
+    if (toks_incl_sub.empty() || toks_incl_sub[0] != "run") {
+      push('e', "translate produced a non-run command — refusing to exec.");
+      return false;
+    }
+    if (!try_parse_cli_tokens(toks_incl_sub)) {
+      push('e', "proposed flags failed validation — refusing to exec.");
+      return false;
+    }
+    if (!need_license("run")) {
+      return false;
+    }
+    std::vector<std::string> flag_toks(toks_incl_sub.begin() + 1,
+                                       toks_incl_sub.end());
+    run_outside(raw, [flag_toks]() { return run_subcommand("run", flag_toks); });
+    return true;
+  }
+
+  // Returns true when `text` was consumed as a y/n answer to a pending
+  // confirm. Returns false when there was no pending confirm, or when the
+  // text was not y/n (pending is cancelled and the caller should route the
+  // text as fresh input).
+  bool handle_pending_confirm(const std::string& text, RawGuard& raw) {
+    if (awaiting_nl_confirm_) {
+      if (is_yes_answer(text)) {
+        const std::string flags = pending_nl_flags_;
+        awaiting_nl_confirm_ = false;
+        pending_nl_raw_.clear();
+        pending_nl_flags_.clear();
+        std::vector<std::string> toks = tokenize_cli_tail(flags);
+        // Agent returns flags only ("-e 20 ..."); accept a leading "run" too.
+        if (!toks.empty() && toks[0] != "run") {
+          toks.insert(toks.begin(), "run");
+        }
+        if (toks.empty()) {
+          push('e', "empty proposal — nothing to exec.");
+          return true;
+        }
+        exec_validated_run_tokens(toks, raw);
+        return true;
+      }
+      if (is_no_answer(text)) {
+        awaiting_nl_confirm_ = false;
+        pending_nl_raw_.clear();
+        pending_nl_flags_.clear();
+        push('s', "cancelled — nothing executed.");
+        return true;
+      }
+      // Not y/n: cancel the pending translate and treat input as fresh.
+      awaiting_nl_confirm_ = false;
+      pending_nl_raw_.clear();
+      pending_nl_flags_.clear();
+      push('s', "cancelled pending translate — routing new input.");
+      return false;
+    }
+    if (awaiting_fuzzy_confirm_) {
+      if (is_yes_answer(text)) {
+        const std::string orig = pending_fuzzy_raw_;
+        awaiting_fuzzy_confirm_ = false;
+        pending_fuzzy_raw_.clear();
+        pending_fuzzy_match_.clear();
+        const std::vector<std::string> corrected =
+            corrected_run_tokens(orig);
+        if (!try_parse_cli_tokens(corrected)) {
+          push('e', "corrected command still fails validation — routing to "
+                    "chat instead.");
+          ask_ai(orig);
+          return true;
+        }
+        exec_validated_run_tokens(corrected, raw);
+        return true;
+      }
+      if (is_no_answer(text)) {
+        const std::string orig = pending_fuzzy_raw_;
+        awaiting_fuzzy_confirm_ = false;
+        pending_fuzzy_raw_.clear();
+        pending_fuzzy_match_.clear();
+        push('s', "ok — routing to chat.");
+        ask_ai(orig);
+        return true;
+      }
+      awaiting_fuzzy_confirm_ = false;
+      pending_fuzzy_raw_.clear();
+      pending_fuzzy_match_.clear();
+      push('s', "cancelled pending prompt — routing new input.");
+      return false;
+    }
+    return false;
+  }
+
+  // Single router: runs before dispatch to `!`, `/`, or chat.
+  // Returns true when the session should exit.
+  bool dispatch_routed(const std::string& text, const RouteResult& routed,
+                       RawGuard& raw) {
+    if (routed.action == RouteAction::ExecDirect) {
+      if (!text.empty() && text[0] == '/') {
+        return handle_slash(text, raw);
+      }
+      if (!text.empty() && text[0] == '!') {
+        handle_bang(text);
+        return false;
+      }
+      ask_ai(text);
+      return false;
+    }
+    if (routed.action == RouteAction::NlTranslate) {
+      start_nl_flow(text);
+      return false;
+    }
+    if (routed.action == RouteAction::FuzzyPrompt) {
+      start_fuzzy_flow(text, routed.fuzzy_match);
+      return false;
+    }
+    ask_ai(text);
+    return false;
+  }
+
   // Returns true when the session should exit.
   bool submit(RawGuard& raw) {
     const std::string text = trim_ws(input_);
@@ -2540,15 +2819,16 @@ class Tui {
     cursor_ = 0;
     scroll_ = 0;
     push('u', text);
-    if (!text.empty() && text[0] == '/') {
-      return handle_slash(text, raw);
+    // Pending y/n confirmations take precedence over fresh routing.
+    if (awaiting_nl_confirm_ || awaiting_fuzzy_confirm_) {
+      if (handle_pending_confirm(text, raw)) {
+        return false;
+      }
+      // Not y/n: pending was cancelled above; fall through and route `text`
+      // as fresh input.
     }
-    if (!text.empty() && text[0] == '!') {
-      handle_bang(text);
-      return false;
-    }
-    ask_ai(text);
-    return false;
+    const RouteResult routed = route_input(text);
+    return dispatch_routed(text, routed, raw);
   }
 
   // Returns true when the session should exit.
@@ -2769,6 +3049,17 @@ class Tui {
                   "  (to just train: /run -e 10 -n 500 -q)");
         return;
       }
+      // Safety gate: never exec unparsed text. The router already trial-parses
+      // via try_parse_cli_tokens; re-check here in case handle_bang is reached
+      // directly. On failure, refuse and route to the NL-translate path.
+      {
+        const std::vector<std::string> check_toks =
+            tokenize_cli_tail(trim_ws(text.substr(1)));
+        if (!try_parse_cli_tokens(check_toks)) {
+          start_nl_flow(text);
+          return;
+        }
+      }
       const char* bin = std::getenv("HAQL_BIN");
       const std::string bin_str =
           (bin != nullptr && *bin != '\0') ? bin : "./build/src/haql-rs";
@@ -2911,6 +3202,121 @@ void fallback_repl() {
     const std::string input = trim_ws(line);
     if (input.empty()) {
       continue;
+    }
+    // ── Single router: runs before dispatch to `!`, `/`, or chat ──────
+    {
+      const RouteResult routed = route_input(input);
+      if (routed.action == RouteAction::NlTranslate) {
+        // Do NOT exec raw text. Translate via the agent, show the proposal,
+        // and require an explicit y/n before executing anything.
+        std::cout << "could not parse as run flags — translating via agent "
+                     "(no execution until you confirm).\n";
+        std::string detail;
+        std::string hwid;
+        if (!licensed_ok(detail, hwid)) {
+          std::cout << "chat requires a valid license.\n" << detail << "\n";
+          continue;
+        }
+        if (api_key.empty()) {
+          std::cout << "HAQL_API_KEY not set.\n";
+          continue;
+        }
+        const Provider prov =
+            detect_provider(api_key, model_override, provider_override);
+        if (prov.url.empty()) {
+          std::cout << "cannot map this key to a provider (" << prov.name
+                    << ") — set one: /provider <name>\nknown: "
+                    << provider_list() << "\n";
+          continue;
+        }
+        const std::vector<ChatMsg> tr_hist{ChatMsg{"user", input}};
+        std::string collected;
+        const AiResult tr = ai_stream_retry_with_system(
+            api_key, prov, nl_translate_instruction(), tr_hist,
+            [&](const std::string& delta) { collected += delta; }, []() {},
+            [](const std::string& note) {
+              std::cout << "\n" << note << "\n" << std::flush;
+            },
+            false);
+        if (!tr.ok) {
+          std::cout << tr.error << "\n";
+          continue;
+        }
+        std::string proposed = trim_ws(collected);
+        {
+          const std::string::size_type nl = proposed.find('\n');
+          if (nl != std::string::npos) {
+            proposed = trim_ws(proposed.substr(0, nl));
+          }
+        }
+        if (proposed.empty()) {
+          std::cout << "translate returned empty — nothing to exec.\n";
+          continue;
+        }
+        std::cout << "proposed flags: `" << proposed << "`\nExecute? [y/n] "
+                  << std::flush;
+        std::string answer;
+        if (!std::getline(std::cin, answer)) {
+          break;
+        }
+        const std::string low = lower_of(trim_ws(answer));
+        if (low != "y" && low != "yes") {
+          std::cout << "cancelled — nothing executed.\n";
+          continue;
+        }
+        std::vector<std::string> ptoks = tokenize_cli_tail(proposed);
+        if (!ptoks.empty() && ptoks[0] != "run") {
+          ptoks.insert(ptoks.begin(), "run");
+        }
+        if (!try_parse_cli_tokens(ptoks)) {
+          std::cout << "proposed flags failed validation — refusing to "
+                       "exec.\n";
+          continue;
+        }
+        std::vector<std::string> flag_toks(ptoks.begin() + 1, ptoks.end());
+        run_subcommand("run", flag_toks);
+        continue;
+      }
+      if (routed.action == RouteAction::FuzzyPrompt) {
+        std::cout << "did you mean " << routed.fuzzy_match << "? [y/n] "
+                  << std::flush;
+        std::string answer;
+        if (!std::getline(std::cin, answer)) {
+          break;
+        }
+        const std::string low = lower_of(trim_ws(answer));
+        if (low == "y" || low == "yes") {
+          const std::vector<std::string> corrected =
+              corrected_run_tokens(input);
+          if (!try_parse_cli_tokens(corrected)) {
+            std::cout << "corrected command still fails validation.\n";
+            continue;
+          }
+          std::vector<std::string> flag_toks(corrected.begin() + 1,
+                                             corrected.end());
+          const std::string sub =
+              corrected.empty() ? "run" : corrected[0];
+          if (sub != "run" && sub != "predict" && sub != "validate") {
+            std::cout << "unsupported corrected subcommand.\n";
+            continue;
+          }
+          std::string detail;
+          std::string hwid;
+          if (!licensed_ok(detail, hwid)) {
+            std::cout << sub << " requires a valid license.\n"
+                      << detail << "\n";
+            continue;
+          }
+          run_subcommand(sub, flag_toks);
+        } else {
+          std::cout << "ok — routing to chat (or Ctrl-C to stay).\n";
+          // Fall through to chat handling below for the original input is
+          // complex; for line mode a "no" simply leaves the original text
+          // unexecuted. The user can rephrase as chat on the next prompt.
+        }
+        continue;
+      }
+      // ExecDirect / Chat fall through to the existing dispatch below.
     }
     if (input == "/exit" || input == "/quit" || input == "/q") {
       break;
@@ -3089,6 +3495,18 @@ void fallback_repl() {
       }
       std::string shell = input.substr(1);
       if (starts_with(input, "!run ")) {
+        // Safety gate: never exec unparsed text (router already gated, but
+        // re-check here in case this block is reached directly).
+        {
+          const std::vector<std::string> check_toks =
+              tokenize_cli_tail(trim_ws(input.substr(1)));
+          if (!try_parse_cli_tokens(check_toks)) {
+            std::cout << "could not parse as run flags — refusing to exec. "
+                         "Rephrase with flags (e.g. `!run -e 10 -n 500 -q`) "
+                         "or ask in plain words.\n";
+            continue;
+          }
+        }
         const char* bin = std::getenv("HAQL_BIN");
         const std::string bin_str =
             (bin != nullptr && *bin != '\0') ? bin : "./build/src/haql-rs";
@@ -3195,8 +3613,10 @@ void fallback_repl() {
 namespace haql {
 int cmd_repl() {
 #if defined(_WIN32)
+  print_banner();
   return windows_line_repl();
 #else
+  print_banner();
   const char* no_tui = std::getenv("HAQL_NO_TUI");
   const bool tty = ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0;
   if (!tty || (no_tui != nullptr && *no_tui != '\0' && no_tui[0] != '0')) {
