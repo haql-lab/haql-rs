@@ -38,12 +38,15 @@ struct FDMTargets {
   double sg_prod{0.086};
 };
 
+void print_banner();
+
 class Terminal {
 public:
   explicit Terminal(bool quiet = false);
 
   // ── Lifecycle ───────────────────────────────────────────────────────
   void banner();
+  void print_banner();
   void config_summary(int epochs, int interior, int boundary, int initial,
                       double lr, double t_max);
   void phase_start(const std::string& name);

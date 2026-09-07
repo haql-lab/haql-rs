@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
@@ -13,6 +14,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#include <io.h>
 #else
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -118,6 +120,54 @@ static std::string progress_bar(int filled, int total_w, bool done) {
 }
 
 // ── Banner ─────────────────────────────────────────────────────────────────
+void print_banner() {
+  const char* no_color = std::getenv("NO_COLOR");
+  const bool no_color_set = (no_color != nullptr && no_color[0] != '\0');
+  bool stdout_is_tty = false;
+#ifdef _WIN32
+  stdout_is_tty = _isatty(_fileno(stdout)) != 0;
+#else
+  stdout_is_tty = ::isatty(STDOUT_FILENO) != 0;
+#endif
+  if (no_color_set || !stdout_is_tty) {
+    std::cout << "haql-rs\n";
+    return;
+  }
+  constexpr int kBgR = 0x5B;
+  constexpr int kBgG = 0x3A;
+  constexpr int kBgB = 0x99;
+  constexpr int kFgR = 0xFF;
+  constexpr int kFgG = 0xFF;
+  constexpr int kFgB = 0xFF;
+  constexpr int kMark[8][5] = {
+      {0, 0, 1, 0, 0},
+      {0, 1, 0, 1, 0},
+      {1, 0, 0, 0, 1},
+      {1, 0, 0, 0, 1},
+      {1, 0, 0, 0, 1},
+      {0, 1, 0, 1, 0},
+      {0, 0, 1, 0, 0},
+      {0, 1, 1, 1, 0},
+  };
+  for (int r = 0; r < 8; ++r) {
+    for (int c = 0; c < 5; ++c) {
+      const bool fg = kMark[r][c] != 0;
+      const int rr = fg ? kFgR : kBgR;
+      const int gg = fg ? kFgG : kBgG;
+      const int bb = fg ? kFgB : kBgB;
+      std::cout << "\x1b[48;2;" << rr << ";" << gg << ";" << bb << "m  \x1b[0m";
+    }
+    std::cout << "\x1b[0m\n";
+  }
+}
+
+void Terminal::print_banner() {
+  if (quiet_) {
+    return;
+  }
+  ::haql::print_banner();
+}
+
 void Terminal::banner() {
   if (quiet_) return;
 

@@ -16,6 +16,7 @@ static bool file_exists(const char* path) {
 
 int cmd_status(const ParsedArgs& args) {
   (void)args;
+  print_banner();
   Terminal term(false);
   term.banner();
 
