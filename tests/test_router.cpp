@@ -100,6 +100,31 @@ int main() {
           "fuzzy corrected tokens parse cleanly");
   }
 
+  // ── fuzzy-confirm chains to NL-translate, never straight to chat ──
+  {
+    // "run the baseline model" fuzzy-matches "!run": answering "y" must
+    // hit NL-translate, not chat.
+    RouteResult r = route_input("run the baseline model");
+    check(r.action == RouteAction::FuzzyPrompt,
+          "run the baseline model => FuzzyPrompt");
+    check(r.fuzzy_match == "!run",
+          "fuzzy match for baseline model is !run");
+    const std::vector<std::string> corrected =
+        corrected_run_tokens("run the baseline model");
+    check(!try_parse_cli_tokens(corrected),
+          "baseline-model correction fails strict parse");
+    check(fuzzy_confirm_outcome(corrected) ==
+              FuzzyYesOutcome::kNlTranslate,
+          "fuzzy y on unparseable correction => NlTranslate (not chat)");
+  }
+  {
+    // Parseable correction still executes directly.
+    const std::vector<std::string> corrected =
+        corrected_run_tokens("pk run -e 10");
+    check(fuzzy_confirm_outcome(corrected) == FuzzyYesOutcome::kExecute,
+          "fuzzy y on parseable correction => Execute");
+  }
+
   // ── plain chat still routes to chat ───────────────────────────────
   {
     RouteResult r = route_input("what is porosity?");

@@ -120,6 +120,91 @@ int main() {
           "code 0 empty keeps legacy message");
   }
 
+  // ── Content-Type handling (Prompt B) ──────────────────────────────
+  {
+    check(normalize_content_type("text/event-stream") == "text/event-stream",
+          "ct already normalized");
+    check(normalize_content_type("text/event-stream; charset=utf-8") ==
+              "text/event-stream",
+          "ct strips parameters");
+    check(normalize_content_type("  Application/JSON ; charset=UTF-8 ") ==
+              "application/json",
+          "ct lowercases and trims");
+    check(normalize_content_type("") == "", "ct empty stays empty");
+  }
+  {
+    check(is_sse_content_type("text/event-stream"), "sse ct detected");
+    check(is_sse_content_type("text/event-stream; charset=utf-8"),
+          "sse ct with params detected");
+    check(!is_sse_content_type("application/json"), "json ct is not sse");
+    check(!is_sse_content_type("text/html"), "html ct is not sse");
+    check(!is_sse_content_type(""), "unknown ct is not sse");
+  }
+  // Plain-JSON extraction across provider shapes.
+  {
+    const std::string openai =
+        "{\"id\":\"x\",\"choices\":[{\"message\":{\"content\":\"hello "
+        "there\"}}]}";
+    check(extract_plain_json_answer(openai) == "hello there",
+          "openai non-streaming content extracted");
+  }
+  {
+    const std::string anthropic =
+        "{\"content\":[{\"text\":\"hi back\"}],\"model\":\"m\"}";
+    check(extract_plain_json_answer(anthropic) == "hi back",
+          "anthropic non-streaming text extracted");
+  }
+  {
+    check(extract_plain_json_answer("not json at all") == "",
+          "junk body extracts nothing");
+    check(extract_plain_json_answer("{\"choices\":[]}") == "",
+          "json without fields extracts nothing");
+    check(extract_plain_json_answer("{\"content\":\"\"}") == "",
+          "empty content extracts nothing");
+  }
+  // End-to-end glue: non-SSE JSON with an answer resolves without error.
+  {
+    const EmptyResolve r = resolve_empty_response(
+        200, "{\"choices\":[{\"message\":{\"content\":\"done\"}}]}",
+        "application/json", "");
+    check(r.answered, "json body with content answers");
+    check(r.answer == "done", "json answer text kept");
+  }
+  // Non-SSE JSON without fields: Parse error names the content type and
+  // surfaces the FULL body (never an SSE-specific complaint).
+  {
+    const std::string body =
+        "{\"error\":{\"message\":\"boom happened here\"}}";
+    const EmptyResolve r =
+        resolve_empty_response(200, body, "application/json", "");
+    check(!r.answered, "fieldless json does not answer");
+    check(r.error.kind == ApiErrorKind::Parse, "fieldless json => Parse");
+    check(r.error.message.find("application/json") != std::string::npos,
+          "parse error names the content type");
+    check(r.error.message.find("boom happened here") != std::string::npos,
+          "parse error surfaces the full body");
+    check(r.error.message.find("no SSE 'data:'") == std::string::npos,
+          "non-sse error never blames missing SSE lines");
+  }
+  // Unknown/missing Content-Type keeps the legacy SSE-assuming path.
+  {
+    const EmptyResolve r =
+        resolve_empty_response(200, "garbage", "", "");
+    check(!r.answered, "unknown ct garbage does not answer");
+    check(r.error.message.find("no SSE 'data:'") != std::string::npos,
+          "unknown ct keeps legacy SSE message");
+  }
+  // Classifier honors an explicit non-SSE content type directly.
+  {
+    const ApiError err =
+        classify_empty_answer(200, "plain failure text", "", "text/plain");
+    check(err.kind == ApiErrorKind::Parse, "text/plain => Parse kind");
+    check(err.message.find("text/plain") != std::string::npos,
+          "error names the content type");
+    check(err.message.find("plain failure text") != std::string::npos,
+          "error surfaces the body text");
+  }
+
   if (failures == 0) {
     std::cout << "All ai_response tests passed.\n";
   } else {

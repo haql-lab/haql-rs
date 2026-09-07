@@ -17,6 +17,10 @@ namespace haql {
 //  - Input NOT starting with `!`/`/`: fuzzy-match the leading command words
 //    against kKnownPrefixes with Levenshtein distance <= kFuzzyThreshold.
 //    On a close match => FuzzyPrompt ("did you mean <match>? [y/n]").
+//    Answering "y" runs the SAME fallback as the `!`/`/` path: the corrected
+//    tokens are strict-parsed, and on failure they go to NL-translate
+//    (propose + y/n), never straight to chat. Chat happens only if the
+//    user declines the translated proposal.
 //    Otherwise => Chat.
 //
 // Pure decision function: never execs, never touches the network. The REPL
@@ -71,6 +75,21 @@ std::vector<std::string> tokenize_cli_tail(const std::string& tail);
 // Build corrected ["run", ...flags] tokens from a fuzzy-matched raw input.
 // e.g. "pk run -e 10" -> {"run","-e","10"}; "run -e 10" -> {"run","-e","10"}.
 std::vector<std::string> corrected_run_tokens(const std::string& raw_input);
+
+// Outcome of answering "y" to a FuzzyPrompt ("did you mean <match>?").
+// Pure decision function mirroring the `!`/`/` fallback exactly: a confirmed
+// fuzzy command whose corrected tokens strict-parse goes to kExecute;
+// anything else goes to kNlTranslate (show proposed flags, require y/n).
+// There is deliberately no chat outcome here — chat happens only if the
+// user declines the translated proposal.
+enum class FuzzyYesOutcome { kExecute, kNlTranslate };
+
+inline FuzzyYesOutcome fuzzy_confirm_outcome(
+    const std::vector<std::string>& corrected_tokens_incl_sub) {
+  return try_parse_cli_tokens(corrected_tokens_incl_sub)
+             ? FuzzyYesOutcome::kExecute
+             : FuzzyYesOutcome::kNlTranslate;
+}
 
 }  // namespace haql
 

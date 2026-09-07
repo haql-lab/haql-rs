@@ -1613,6 +1613,9 @@ AiResult ai_stream_with_system(
   std::string pending;
   std::string answer;
   std::string status_line;  // last seen HTTP status line (via -D -)
+  std::string content_type;  // normalized response Content-Type ("" = unknown)
+  std::string body_bytes;  // full response body (headers excluded)
+  bool in_headers = true;  // curl -D - emits headers, blank line, then body
   int retry_after_secs = 0;
   char buf[4096];
   bool child_done = false;
@@ -1675,7 +1678,10 @@ AiResult ai_stream_with_system(
         // EOF: run the trailing fragment through the parser but KEEP it —
         // a non-SSE error body is the only diagnostic we get.
         if (!pending.empty()) {
-          handle_sse_line(pending, answer, on_token);
+          body_bytes += pending;
+          if (!in_headers) {
+            handle_sse_line(pending, answer, on_token);
+          }
         }
         pid_t seen = 0;
         do {
@@ -1699,22 +1705,40 @@ AiResult ai_stream_with_system(
         }
         if (starts_with(line, "HTTP/")) {
           status_line = line;  // response headers (-D -), kept for errors
-        } else if (starts_with(line, "Retry-After:") ||
-                   starts_with(line, "retry-after:")) {
+          in_headers = true;  // tolerate interim blocks (e.g. 100 Continue)
+        } else if (in_headers && line.empty()) {
+          in_headers = false;  // blank line ends the header block
+        } else if (in_headers) {
+          // Header lines never reach the SSE parser; capture what matters.
           const std::string::size_type colon = line.find(':');
           if (colon != std::string::npos) {
-            int secs = 0;
-            try {
-              secs = std::stoi(trim_ws(line.substr(colon + 1)));
-            } catch (...) {
-              secs = 0;
+            std::string name = trim_ws(line.substr(0, colon));
+            for (std::string::size_type i = 0; i < name.size(); ++i) {
+              const char ch = name[i];
+              if (ch >= 'A' && ch <= 'Z') {
+                name[i] = static_cast<char>(ch - 'A' + 'a');
+              }
             }
-            if (secs > 0) {
-              retry_after_secs = secs;
+            const std::string value = trim_ws(line.substr(colon + 1));
+            if (name == "content-type" && content_type.empty()) {
+              content_type = normalize_content_type(value);
+            } else if (name == "retry-after" && !value.empty()) {
+              int secs = 0;
+              try {
+                secs = std::stoi(value);
+              } catch (...) {
+                secs = 0;
+              }
+              if (secs > 0) {
+                retry_after_secs = secs;
+              }
             }
           }
+        } else {
+          body_bytes += line;
+          body_bytes += "\n";
+          handle_sse_line(line, answer, on_token);
         }
-        handle_sse_line(line, answer, on_token);
       }
       pending = pending.substr(line_begin);
     } else if ((fds[0].revents & (POLLERR | POLLNVAL)) != 0) {
@@ -1747,14 +1771,21 @@ AiResult ai_stream_with_system(
     return res;
   }
   if (answer.empty()) {
-    // Explicit split: 2xx with an unparseable body is a ResponseParseError
-    // (never TransportError); non-2xx is a TransportError. Previously a 200
-    // with an unexpected schema fell into "API request failed (HTTP 200)".
-    const ApiError api_err = classify_empty_answer(
-        res.http_code, pending, http_hint(res.http_code));
-    res.error_kind = api_err.kind;
-    res.error = api_err.message;
-    return res;
+    // The client always requests SSE ("stream":true), but some endpoints
+    // answer plain JSON/text anyway. Branch on Content-Type: a non-SSE body
+    // gets one JSON extraction attempt, and anything still empty becomes an
+    // error carrying the FULL body — never an SSE-specific complaint about
+    // a response that was never SSE, and never a leftover fragment.
+    const EmptyResolve resolved = resolve_empty_response(
+        res.http_code, body_bytes, content_type, http_hint(res.http_code));
+    if (resolved.answered) {
+      answer = resolved.answer;
+      on_token(answer);
+    } else {
+      res.error_kind = resolved.error.kind;
+      res.error = resolved.error.message;
+      return res;
+    }
   }
   res.ok = true;
   res.text = answer;
@@ -2012,6 +2043,12 @@ class Tui {
   bool awaiting_fuzzy_confirm_ = false;
   std::string pending_fuzzy_raw_;
   std::string pending_fuzzy_match_;
+  // When a confirmed fuzzy command chains into NL-translate (strict parse of
+  // the corrected tokens failed), declining the translated proposal routes
+  // to chat with the original text. This is the ONLY way the fuzzy path
+  // reaches chat.
+  bool nl_decline_to_chat_ = false;
+  std::string nl_decline_chat_text_;
 
   void push(char kind, const std::string& text) {
     transcript_.push_back(Entry{kind, text});
@@ -2733,18 +2770,24 @@ class Tui {
     return line;
   }
 
-  void start_nl_flow(const std::string& raw_text) {
+  // Starts the NL-translate flow for `raw_text`: asks the agent for run
+  // flags, then parks them behind an Execute? [y/n] confirm. Returns true
+  // when a proposal is pending, false when translation produced nothing
+  // (the failure is already shown; the caller must not fall through to
+  // chat on its own).
+  bool start_nl_flow(const std::string& raw_text) {
     push('s', "could not parse as run flags — asking the agent to translate "
               "(no execution until you confirm).");
     render();
     const std::string proposed = translate_raw_to_flags_blocking(raw_text);
     if (proposed.empty()) {
-      return;
+      return false;
     }
     pending_nl_raw_ = raw_text;
     pending_nl_flags_ = proposed;
     awaiting_nl_confirm_ = true;
     push('s', "proposed flags: `" + proposed + "`\nExecute? [y/n]");
+    return true;
   }
 
   void start_fuzzy_flow(const std::string& raw_text,
@@ -2799,16 +2842,27 @@ class Tui {
         return true;
       }
       if (is_no_answer(text)) {
+        const bool to_chat = nl_decline_to_chat_;
+        const std::string chat_text = nl_decline_chat_text_;
         awaiting_nl_confirm_ = false;
         pending_nl_raw_.clear();
         pending_nl_flags_.clear();
-        push('s', "cancelled — nothing executed.");
+        nl_decline_to_chat_ = false;
+        nl_decline_chat_text_.clear();
+        if (to_chat) {
+          push('s', "declined — routing to chat.");
+          ask_ai(chat_text);
+        } else {
+          push('s', "cancelled — nothing executed.");
+        }
         return true;
       }
       // Not y/n: cancel the pending translate and treat input as fresh.
       awaiting_nl_confirm_ = false;
       pending_nl_raw_.clear();
       pending_nl_flags_.clear();
+      nl_decline_to_chat_ = false;
+      nl_decline_chat_text_.clear();
       push('s', "cancelled pending translate — routing new input.");
       return false;
     }
@@ -2820,10 +2874,17 @@ class Tui {
         pending_fuzzy_match_.clear();
         const std::vector<std::string> corrected =
             corrected_run_tokens(orig);
-        if (!try_parse_cli_tokens(corrected)) {
-          push('e', "corrected command still fails validation — routing to "
-                    "chat instead.");
-          ask_ai(orig);
+        if (fuzzy_confirm_outcome(corrected) ==
+            FuzzyYesOutcome::kNlTranslate) {
+          // Same fallback as the !// prefix path: NL-translate with y/n
+          // confirm. Never fall through to chat here; chat happens only if
+          // the user declines the translated proposal.
+          nl_decline_to_chat_ = true;
+          nl_decline_chat_text_ = orig;
+          if (!start_nl_flow(orig)) {
+            nl_decline_to_chat_ = false;
+            nl_decline_chat_text_.clear();
+          }
           return true;
         }
         std::string corrected_label = "run";
@@ -3268,6 +3329,93 @@ class Tui {
 };
 
 // ── Non-TTY fallback loop ───────────────────────────────────────────────
+// Outcome of the shared line-mode NL-translate + y/n confirm flow.
+enum class FallbackNlOutcome { kExecuted, kDeclined, kFailed, kEof };
+
+// Shared NL-translate fallback for line mode: translate raw text via the
+// agent, show the proposal, require y/n, validate before exec. Used by both
+// the `!`/`/` NlTranslate path and the fuzzy-confirm path so the two stay
+// identical. kDeclined lets the caller decide what a "no" means (cancel vs
+// fall through to chat); kEof means stdin closed during the confirm.
+FallbackNlOutcome fallback_nl_flow(const std::string& raw_text,
+                                   const std::string& api_key,
+                                   const std::string& model_override,
+                                   const std::string& provider_override) {
+  // Do NOT exec raw text. Translate via the agent, show the proposal,
+  // and require an explicit y/n before executing anything.
+  std::cout << "could not parse as run flags — translating via agent "
+               "(no execution until you confirm).\n";
+  std::string detail;
+  std::string hwid;
+  if (!licensed_ok(detail, hwid)) {
+    std::cout << "chat requires a valid license.\n" << detail << "\n";
+    return FallbackNlOutcome::kFailed;
+  }
+  if (api_key.empty()) {
+    std::cout << "HAQL_API_KEY not set.\n";
+    return FallbackNlOutcome::kFailed;
+  }
+  const Provider prov =
+      detect_provider(api_key, model_override, provider_override);
+  if (prov.url.empty()) {
+    std::cout << "cannot map this key to a provider (" << prov.name
+              << ") — set one: /provider <name>\nknown: "
+              << provider_list() << "\n";
+    return FallbackNlOutcome::kFailed;
+  }
+  const std::vector<ChatMsg> tr_hist{ChatMsg{"user", raw_text}};
+  std::string collected;
+  const AiResult tr = ai_stream_retry_with_system(
+      api_key, prov, nl_translate_instruction(), tr_hist,
+      [&](const std::string& delta) { collected += delta; }, []() {},
+      [](const std::string& note) {
+        std::cout << "\n" << note << "\n" << std::flush;
+      },
+      false);
+  if (!tr.ok) {
+    std::cout << tr.error << "\n";
+    return FallbackNlOutcome::kFailed;
+  }
+  std::string proposed = trim_ws(collected);
+  {
+    const std::string::size_type nl = proposed.find('\n');
+    if (nl != std::string::npos) {
+      proposed = trim_ws(proposed.substr(0, nl));
+    }
+  }
+  if (proposed.empty()) {
+    std::cout << "translate returned empty — nothing to exec.\n";
+    return FallbackNlOutcome::kFailed;
+  }
+  std::cout << "proposed flags: `" << proposed << "`\nExecute? [y/n] "
+            << std::flush;
+  std::string answer;
+  if (!std::getline(std::cin, answer)) {
+    return FallbackNlOutcome::kEof;
+  }
+  const std::string low = lower_of(trim_ws(answer));
+  if (low != "y" && low != "yes") {
+    std::cout << "cancelled — nothing executed.\n";
+    return FallbackNlOutcome::kDeclined;
+  }
+  std::vector<std::string> ptoks = tokenize_cli_tail(proposed);
+  if (!ptoks.empty() && ptoks[0] != "run") {
+    ptoks.insert(ptoks.begin(), "run");
+  }
+  if (!try_parse_cli_tokens(ptoks)) {
+    std::cout << "proposed flags failed validation — refusing to exec.\n";
+    return FallbackNlOutcome::kFailed;
+  }
+  std::vector<std::string> flag_toks(ptoks.begin() + 1, ptoks.end());
+  const int confirmed_code = run_subcommand("run", flag_toks);
+  if (confirmed_code == 0) {
+    std::cout << "[haql] run finished (exit 0).\n";
+  } else {
+    std::cout << "[haql] run failed (exit " << confirmed_code << ").\n";
+  }
+  return FallbackNlOutcome::kExecuted;
+}
+
 void fallback_repl() {
   const bool interactive = ::isatty(STDIN_FILENO) != 0;
   if (interactive) {
@@ -3295,78 +3443,10 @@ void fallback_repl() {
     {
       const RouteResult routed = route_input(input);
       if (routed.action == RouteAction::NlTranslate) {
-        // Do NOT exec raw text. Translate via the agent, show the proposal,
-        // and require an explicit y/n before executing anything.
-        std::cout << "could not parse as run flags — translating via agent "
-                     "(no execution until you confirm).\n";
-        std::string detail;
-        std::string hwid;
-        if (!licensed_ok(detail, hwid)) {
-          std::cout << "chat requires a valid license.\n" << detail << "\n";
-          continue;
-        }
-        if (api_key.empty()) {
-          std::cout << "HAQL_API_KEY not set.\n";
-          continue;
-        }
-        const Provider prov =
-            detect_provider(api_key, model_override, provider_override);
-        if (prov.url.empty()) {
-          std::cout << "cannot map this key to a provider (" << prov.name
-                    << ") — set one: /provider <name>\nknown: "
-                    << provider_list() << "\n";
-          continue;
-        }
-        const std::vector<ChatMsg> tr_hist{ChatMsg{"user", input}};
-        std::string collected;
-        const AiResult tr = ai_stream_retry_with_system(
-            api_key, prov, nl_translate_instruction(), tr_hist,
-            [&](const std::string& delta) { collected += delta; }, []() {},
-            [](const std::string& note) {
-              std::cout << "\n" << note << "\n" << std::flush;
-            },
-            false);
-        if (!tr.ok) {
-          std::cout << tr.error << "\n";
-          continue;
-        }
-        std::string proposed = trim_ws(collected);
-        {
-          const std::string::size_type nl = proposed.find('\n');
-          if (nl != std::string::npos) {
-            proposed = trim_ws(proposed.substr(0, nl));
-          }
-        }
-        if (proposed.empty()) {
-          std::cout << "translate returned empty — nothing to exec.\n";
-          continue;
-        }
-        std::cout << "proposed flags: `" << proposed << "`\nExecute? [y/n] "
-                  << std::flush;
-        std::string answer;
-        if (!std::getline(std::cin, answer)) {
+        const FallbackNlOutcome nl = fallback_nl_flow(
+            input, api_key, model_override, provider_override);
+        if (nl == FallbackNlOutcome::kEof) {
           break;
-        }
-        const std::string low = lower_of(trim_ws(answer));
-        if (low != "y" && low != "yes") {
-          std::cout << "cancelled — nothing executed.\n";
-          continue;
-        }
-        std::vector<std::string> ptoks = tokenize_cli_tail(proposed);
-        if (!ptoks.empty() && ptoks[0] != "run") {
-          ptoks.insert(ptoks.begin(), "run");
-        }
-        if (!try_parse_cli_tokens(ptoks)) {
-          std::cout << "proposed flags failed validation — refusing to "
-                       "exec.\n";
-          continue;
-        }
-        std::vector<std::string> flag_toks(ptoks.begin() + 1, ptoks.end());
-        const int confirmed_code = run_subcommand("run", flag_toks);
-        if (confirmed_code == 0) {
-          std::cout << "[haql] run finished (exit 0).\n";
-        } else {
-          std::cout << "[haql] run failed (exit " << confirmed_code << ").\n";
         }
         continue;
       }
@@ -3378,34 +3458,53 @@ void fallback_repl() {
           break;
         }
         const std::string low = lower_of(trim_ws(answer));
+        // Set when the chained NL proposal was declined: the original input
+        // must reach the chat dispatch below instead of being dropped.
+        bool chain_to_chat = false;
         if (low == "y" || low == "yes") {
           const std::vector<std::string> corrected =
               corrected_run_tokens(input);
-          if (!try_parse_cli_tokens(corrected)) {
-            std::cout << "corrected command still fails validation.\n";
-            continue;
-          }
-          std::vector<std::string> flag_toks(corrected.begin() + 1,
-                                             corrected.end());
-          const std::string sub =
-              corrected.empty() ? "run" : corrected[0];
-          if (sub != "run" && sub != "predict" && sub != "validate") {
-            std::cout << "unsupported corrected subcommand.\n";
-            continue;
-          }
-          std::string detail;
-          std::string hwid;
-          if (!licensed_ok(detail, hwid)) {
-            std::cout << sub << " requires a valid license.\n"
-                      << detail << "\n";
-            continue;
-          }
-          const int fuzzy_code = run_subcommand(sub, flag_toks);
-          if (fuzzy_code == 0) {
-            std::cout << "[haql] " << sub << " finished (exit 0).\n";
+          if (fuzzy_confirm_outcome(corrected) ==
+              FuzzyYesOutcome::kNlTranslate) {
+            // Same fallback as the !// prefix path: NL-translate with y/n
+            // confirm. Never fall through to chat here; chat happens only
+            // if the user declines the translated proposal.
+            const FallbackNlOutcome nl = fallback_nl_flow(
+                input, api_key, model_override, provider_override);
+            if (nl == FallbackNlOutcome::kEof) {
+              break;
+            }
+            if (nl == FallbackNlOutcome::kDeclined) {
+              std::cout << "declined — routing to chat.\n";
+              // Fall through to the chat dispatch below (no continue).
+              chain_to_chat = true;
+            } else {
+              continue;
+            }
           } else {
-            std::cout << "[haql] " << sub << " failed (exit " << fuzzy_code
-                      << ").\n";
+            std::vector<std::string> flag_toks(corrected.begin() + 1,
+                                               corrected.end());
+            const std::string sub =
+                corrected.empty() ? "run" : corrected[0];
+            if (sub != "run" && sub != "predict" && sub != "validate") {
+              std::cout << "unsupported corrected subcommand.\n";
+              continue;
+            }
+            std::string detail;
+            std::string hwid;
+            if (!licensed_ok(detail, hwid)) {
+              std::cout << sub << " requires a valid license.\n"
+                        << detail << "\n";
+              continue;
+            }
+            const int fuzzy_code = run_subcommand(sub, flag_toks);
+            if (fuzzy_code == 0) {
+              std::cout << "[haql] " << sub << " finished (exit 0).\n";
+            } else {
+              std::cout << "[haql] " << sub << " failed (exit " << fuzzy_code
+                        << ").\n";
+            }
+            continue;
           }
         } else {
           std::cout << "ok — routing to chat (or Ctrl-C to stay).\n";
@@ -3413,7 +3512,9 @@ void fallback_repl() {
           // complex; for line mode a "no" simply leaves the original text
           // unexecuted. The user can rephrase as chat on the next prompt.
         }
-        continue;
+        if (!chain_to_chat) {
+          continue;
+        }
       }
       // ExecDirect / Chat fall through to the existing dispatch below.
     }
