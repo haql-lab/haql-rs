@@ -614,6 +614,70 @@ struct Provider {
   out << "provider=" << provider << "\nmodel=" << model << "\n";
 }
 
+// Persisted AI API key (separate 0600 file — never in the shared config).
+// Env HAQL_API_KEY always wins when set; the file is a fallback so `/key`
+// survives restarts.
+[[maybe_unused]] std::string api_key_file_path() {
+  const char* home = std::getenv("HOME");
+  const std::string home_str = (home != nullptr) ? home : ".";
+  return home_str + "/.local/share/haql/api_key";
+}
+
+[[maybe_unused]] std::string load_saved_api_key() {
+  std::ifstream in(api_key_file_path());
+  if (!in) {
+    return "";
+  }
+  std::string key;
+  if (!std::getline(in, key)) {
+    return "";
+  }
+  key = trim_ws(key);
+  if (key.empty() || key.size() > 512) {
+    return "";
+  }
+  return key;
+}
+
+[[maybe_unused]] bool save_api_key_file(const std::string& key) {
+  const std::string trimmed = trim_ws(key);
+  if (trimmed.empty() || trimmed.size() > 512) {
+    return false;
+  }
+  const std::string path = api_key_file_path();
+  const std::string::size_type slash = path.find_last_of('/');
+  if (slash != std::string::npos) {
+    std::error_code dir_ec;
+    std::filesystem::create_directories(path.substr(0, slash), dir_ec);
+    if (dir_ec) {
+      return false;
+    }
+  }
+  {
+    std::ofstream out(path, std::ios::trunc);
+    if (!out) {
+      return false;
+    }
+    out << trimmed << "\n";
+    out.close();
+    if (!out) {
+      return false;
+    }
+  }
+#if !defined(_WIN32)
+  ::chmod(path.c_str(), 0600);
+#endif
+  return true;
+}
+
+[[maybe_unused]] std::string initial_api_key() {
+  const char* env = std::getenv("HAQL_API_KEY");
+  if (env != nullptr && *env != '\0') {
+    return env;
+  }
+  return load_saved_api_key();
+}
+
 struct CatalogEntry {
   const char* id;
   const char* note;
@@ -1264,7 +1328,7 @@ struct ToolCall {
     "  /hwid             print this machine HWID\n"
     "  /model [n|id|auto]  pick chat model — list when empty\n"
     "  /provider [name]  show or set AI provider (auto-detected from key)\n"
-    "  /key [value]      show API key status or set for session\n"
+    "  /key [value]      show API key status or save\n"
     "  /rag              list reference docs\n"
     "  /clear            clear transcript\n"
     "  /help             this help\n"
@@ -1865,9 +1929,7 @@ class Tui {
  public:
   Tui()
       : chat_history_(load_chat_history()),
-        api_key_(std::getenv("HAQL_API_KEY") != nullptr
-                     ? std::getenv("HAQL_API_KEY")
-                     : "") {
+        api_key_(initial_api_key()) {
     std::string detail;
     std::string hwid;
     licensed_ = licensed_ok(detail, hwid);
@@ -2982,15 +3044,21 @@ class Tui {
     if (cmd == "/key") {
       if (tail.empty()) {
         if (api_key_.empty()) {
-          push('s', "HAQL_API_KEY is not set — export it to ask free text.");
+          push('s', "HAQL_API_KEY is not set — set it with /key <value> (saved) "
+                    "or export HAQL_API_KEY.");
         } else {
           push('s', "HAQL_API_KEY: " + api_key_.substr(0, 5) + "… (" +
                         std::to_string(api_key_.size()) + " chars)");
         }
       } else {
-        api_key_ = tail;
+        api_key_ = trim_ws(tail);
         ::setenv("HAQL_API_KEY", api_key_.c_str(), 1);
-        push('s', "API key set for this session.");
+        if (save_api_key_file(api_key_)) {
+          push('s', "API key saved.");
+        } else {
+          push('e', "API key set for this session only — could not write " +
+                        api_key_file_path() + ".");
+        }
       }
       return false;
     }
@@ -3119,7 +3187,7 @@ class Tui {
       push('e', "HAQL_API_KEY not set.\n"
                 "export HAQL_API_KEY=sk-ant-… (Anthropic) / sk-… (OpenAI) / "
                 "sk-or-… (OpenRouter) / gsk_… (Groq)\n"
-                "or /key <value> for this session.");
+                "or /key <value> to save it.");
       return;
     }
     std::string question = text;
@@ -3210,9 +3278,7 @@ void fallback_repl() {
   std::string model_override;
   std::string provider_override;
   std::string file_ctx;
-  std::string api_key = (std::getenv("HAQL_API_KEY") != nullptr)
-                            ? std::getenv("HAQL_API_KEY")
-                            : "";
+  std::string api_key = initial_api_key();
   std::string line;
   while (true) {
     if (interactive) {
@@ -3487,9 +3553,14 @@ void fallback_repl() {
                                             std::to_string(api_key.size()) +
                                             " chars)\n");
       } else {
-        api_key = tail;
+        api_key = trim_ws(tail);
         ::setenv("HAQL_API_KEY", api_key.c_str(), 1);
-        std::cout << "API key set for this session.\n";
+        if (save_api_key_file(api_key)) {
+          std::cout << "API key saved.\n";
+        } else {
+          std::cout << "API key set for this session only — could not write "
+                    << api_key_file_path() << ".\n";
+        }
       }
       continue;
     }
