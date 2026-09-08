@@ -9,6 +9,7 @@ set(TEST_SOURCES
   test_router.cpp
   test_ai_response.cpp
   test_command_defaults.cpp
+  test_markdown.cpp
 )
 
 foreach(TEST_FILE ${TEST_SOURCES})

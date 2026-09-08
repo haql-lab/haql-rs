@@ -8,6 +8,7 @@
 #include "haql/cli/repl.h"
 
 #include "haql/cli/cli.h"
+#include "haql/cli/markdown.h"
 #include "haql/cli/predict.h"
 #include "haql/cli/router.h"
 #include "haql/cli/ai_response.h"
@@ -66,6 +67,8 @@ namespace {
 [[maybe_unused]] constexpr const char* kAccent = "\033[38;2;91;58;153m";  // badge purple
 [[maybe_unused]] constexpr const char* kAltOn = "\033[?1049h\033[H";
 [[maybe_unused]] constexpr const char* kAltOff = "\033[?1049l";
+[[maybe_unused]] constexpr const char* kMouseOn = "\033[?1000h\033[?1006h";
+[[maybe_unused]] constexpr const char* kMouseOff = "\033[?1006l\033[?1000l";
 [[maybe_unused]] constexpr const char* kMark = "≡";  // strata: brand mark
 
 // Banner-style gate for all CLI chrome: color only when NO_COLOR is unset.
@@ -109,19 +112,6 @@ namespace {
     ++i;
   }
   return out;
-}
-
-// Reservoir mini-logo: layered strata cut by a vertical wellbore.
-[[maybe_unused]] std::string logo_block(bool color = true) {
-  if (!color) {
-    return " ---|------\n ---|------\n ---|------";
-  }
-  const std::string layer = std::string(kDim) + " ━━━";
-  const std::string layer2 = std::string(kDim) + " ───";
-  const std::string well = std::string(kBoldMagenta) + "┃" + kReset;
-  return layer + well + std::string(kDim) + "━━━━━━" + kReset + "\n" +
-         layer2 + well + std::string(kDim) + "──────" + kReset + "\n" + layer +
-         well + std::string(kDim) + "━━━━━━" + kReset;
 }
 
 // ── Small helpers ───────────────────────────────────────────────────────
@@ -925,7 +915,12 @@ struct CatalogEntry {
     "--epochs 10). "
     "After a tool result arrives, summarize pressures/Sg vs the FDM targets "
     "briefly and compare what-if scenarios across runs. Max 3 tool calls per "
-    "question. Otherwise answer briefly, no fluff.";
+    "question. What-if requests (e.g. \"inj 10000, prod 20000\", \"perm 100 "
+    "vs 215\"): never ask the user for flag syntax — map shorthands "
+    "inj/prod/perm/phi/pi straight to --inj/--prod/--perm/--phi/--pi, run "
+    "one TOOL call per scenario (baseline first if none ran yet), then "
+    "compare injector/producer psi and Sg vs FDM in a tiny table. "
+    "Otherwise answer briefly, no fluff.";
 
 struct ChatMsg {
   std::string role;  // "user" | "assistant"
@@ -1548,6 +1543,19 @@ void handle_sse_line(const std::string& line, std::string& answer,
     if (!delta.has_value()) {
       delta = extract_json_string(payload, "text");
     }
+    if (!delta.has_value()) {
+      // Reasoning models (e.g. gpt-oss via Groq) stream thinking in
+      // reasoning_content/reasoning/thinking deltas, sometimes with no
+      // content delta at all. Use them as a last resort so the turn is
+      // not lost when content never arrives.
+      delta = extract_json_string(payload, "reasoning_content");
+    }
+    if (!delta.has_value()) {
+      delta = extract_json_string(payload, "reasoning");
+    }
+    if (!delta.has_value()) {
+      delta = extract_json_string(payload, "thinking");
+    }
   }
   if (delta.has_value() && !delta->empty()) {
     answer += *delta;
@@ -2020,8 +2028,7 @@ class Tui {
     license_detail_ = detail;
     hwid_ = hwid;
     push('s',
-         logo_block(color_) + "\n" +
-             std::string("haql-rs v0.1.6  ·  C++20  ·  PINN Reservoir Engine\n") +
+         std::string("haql-rs v0.1.6  ·  C++20  ·  PINN Reservoir Engine\n") +
              (licensed_ ? std::string("Licensed: ") + license_detail_
                         : std::string("Unlicensed — /license to activate "
                                        "(HWID: ") +
@@ -2048,7 +2055,7 @@ class Tui {
     if (!raw.active()) {
       return 1;  // caller routes non-TTY elsewhere; raw failure is fatal
     }
-    std::cout << kAltOn << std::flush;
+    std::cout << kAltOn << kMouseOn << std::flush;
     render();
     bool done = false;
     while (!done) {
@@ -2074,7 +2081,7 @@ class Tui {
       }
     }
     raw.restore();
-    std::cout << kAltOff << std::flush;
+    std::cout << kMouseOff << kAltOff << std::flush;
     save_chat_history(chat_history_);
     std::cout << "bye\n";
     return 0;
@@ -2217,8 +2224,49 @@ class Tui {
       if (!label.empty()) {
         lines.push_back(label);
       }
-      for (const std::string& wrapped : wrap_plain(text, wrap_w)) {
-        lines.push_back(indent + body_color + wrapped + c_rst);
+      if (entry.kind == 'u') {
+        for (const std::string& wrapped : wrap_plain(text, wrap_w)) {
+          lines.push_back(indent + body_color + wrapped + c_rst);
+        }
+        continue;
+      }
+      // Assistant/system/error text: pipe-table blocks render as aligned
+      // tables; everything else word-wraps as before.
+      const std::vector<std::string> src = md_split_lines(text);
+      std::string::size_type li = 0;
+      while (li < src.size()) {
+        if (md_is_table_row(src[li])) {
+          std::string::size_type lj = li;
+          while (lj < src.size() && md_is_table_row(src[lj])) {
+            ++lj;
+          }
+          const std::vector<std::string> block = [&] {
+            std::vector<std::string> b;
+            for (std::string::size_type k = li; k < lj; ++k) {
+              b.push_back(src[k]);
+            }
+            return b;
+          }();
+          const std::vector<std::string> table =
+              md_format_table(block, wrap_w);
+          if (!table.empty()) {
+            for (const std::string& tline : table) {
+              lines.push_back(indent + body_color + tline + c_rst);
+            }
+          } else {
+            for (std::string::size_type k = li; k < lj; ++k) {
+              for (const std::string& wrapped : wrap_plain(src[k], wrap_w)) {
+                lines.push_back(indent + body_color + wrapped + c_rst);
+              }
+            }
+          }
+          li = lj;
+        } else {
+          for (const std::string& wrapped : wrap_plain(src[li], wrap_w)) {
+            lines.push_back(indent + body_color + wrapped + c_rst);
+          }
+          ++li;
+        }
       }
     }
 
@@ -2284,7 +2332,7 @@ class Tui {
       } else {
         hint = std::string(c_dim) +
                " /help commands · /run train · Enter send · Ctrl-J newline · "
-               "PgUp scroll · Ctrl-C exit" +
+               "wheel/PgUp scroll · Ctrl-C exit" +
                c_rst;
       }
       out << (color_ ? hint : strip_ansi(hint)) << "\033[K\r\n";
@@ -2630,6 +2678,30 @@ class Tui {
   }
 
   void handle_csi(const std::string& params, unsigned char final) {
+    if ((final == 'M' || final == 'm') && !params.empty() &&
+        params[0] == '<') {
+      // SGR mouse report "<Cb;Cx;Cy": only the wheel matters here.
+      // Cb bit 64 set => wheel; bit 0 => down, else up. Clicks, drags
+      // and motion are deliberately ignored.
+      int cb = -1;
+      try {
+        const std::string::size_type semi = params.find(';', 1);
+        cb = std::stoi(params.substr(
+            1, semi == std::string::npos ? std::string::npos : semi - 1));
+      } catch (...) {
+        cb = -1;
+      }
+      if (cb >= 0 && (cb & 64) != 0) {
+        if ((cb & 1) != 0) {
+          const std::size_t step = 3;
+          scroll_ = (scroll_ > step) ? (scroll_ - step)
+                                     : static_cast<std::size_t>(0);
+        } else {
+          scroll_ += static_cast<std::size_t>(3);
+        }
+      }
+      return;
+    }
     if (final == 'A') {  // Up: history
       if (!input_history_.empty() && hist_pos_ > 0) {
         if (hist_pos_ == input_history_.size()) {
@@ -2749,12 +2821,12 @@ class Tui {
   // Run a blocking subcommand outside the alternate screen.
   int run_outside(RawGuard& raw, const std::function<int()>& fn) {
     raw.restore();
-    std::cout << kAltOff << std::flush;
+    std::cout << kMouseOff << kAltOff << std::flush;
     const int code = fn();
     std::cout << "\n" << kDim << "[enter] back to haql" << kReset << std::flush;
     std::string dummy;
     std::getline(std::cin, dummy);
-    std::cout << kAltOn << std::flush;
+    std::cout << kAltOn << kMouseOn << std::flush;
     raw.reapply();
     return code;
   }
@@ -3935,10 +4007,8 @@ void fallback_repl() {
 namespace haql {
 int cmd_repl() {
 #if defined(_WIN32)
-  print_banner();
   return windows_line_repl();
 #else
-  print_banner();
   const char* no_tui = std::getenv("HAQL_NO_TUI");
   const bool tty = ::isatty(STDIN_FILENO) != 0 && ::isatty(STDOUT_FILENO) != 0;
   if (!tty || (no_tui != nullptr && *no_tui != '\0' && no_tui[0] != '0')) {

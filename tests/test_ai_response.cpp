@@ -205,6 +205,39 @@ int main() {
           "error surfaces the body text");
   }
 
+  // ── Reasoning/empty deltas (gpt-oss style) ────────────────────────
+  {
+    // Non-streaming body answering only via reasoning_content.
+    check(extract_plain_json_answer(
+              "{\"reasoning_content\":\"thought here\"}") == "thought here",
+          "reasoning_content fallback extracted");
+    check(extract_plain_json_answer("{\"reasoning\":\"r1\"}") == "r1",
+          "reasoning fallback extracted");
+    // Real content still wins over thinking fields.
+    check(extract_plain_json_answer(
+              "{\"content\":\"hi\",\"reasoning_content\":\"think\"}") == "hi",
+          "content beats reasoning_content");
+  }
+  {
+    // Stream of data lines whose content fields are all empty: the error
+    // must say the model returned no text, not blame missing fields.
+    const std::string body =
+        "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\","
+        "\"content\":\"\"}}]}\n\n";
+    const ApiError err = classify_empty_answer(200, body, "");
+    check(err.kind == ApiErrorKind::Parse, "all-empty deltas => Parse kind");
+    check(err.message.find("all empty") != std::string::npos,
+          "all-empty error says fields were empty");
+  }
+  {
+    // Same via the end-to-end glue with a JSON content type.
+    const EmptyResolve r = resolve_empty_response(
+        200, "{\"choices\":[{\"message\":{\"reasoning_content\":\"plan\"}}]}",
+        "application/json", "");
+    check(r.answered, "reasoning-only json answers");
+    check(r.answer == "plan", "reasoning-only answer text kept");
+  }
+
   if (failures == 0) {
     std::cout << "All ai_response tests passed.\n";
   } else {

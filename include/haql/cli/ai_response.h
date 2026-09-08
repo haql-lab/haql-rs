@@ -60,6 +60,11 @@ inline std::string describe_parse_problem(const std::string& trimmed_body) {
   if (trimmed_body.find("data:") == std::string::npos) {
     return "no SSE 'data:' lines in response body";
   }
+  if (trimmed_body.find("\"content\"") != std::string::npos ||
+      trimmed_body.find("\"text\"") != std::string::npos) {
+    return "SSE 'content'/'text' fields present but all empty — model "
+           "returned no text";
+  }
   return "SSE 'data:' lines present but no 'content'/'text' delta field";
 }
 
@@ -210,6 +215,20 @@ inline std::string extract_plain_json_answer(const std::string& body) {
   }
   out.clear();
   if (ai_response_extract_string(body, "text", out) && !out.empty()) {
+    return out;
+  }
+  // Reasoning models may answer only in thinking fields.
+  out.clear();
+  if (ai_response_extract_string(body, "reasoning_content", out) &&
+      !out.empty()) {
+    return out;
+  }
+  out.clear();
+  if (ai_response_extract_string(body, "reasoning", out) && !out.empty()) {
+    return out;
+  }
+  out.clear();
+  if (ai_response_extract_string(body, "thinking", out) && !out.empty()) {
     return out;
   }
   return "";
