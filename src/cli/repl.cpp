@@ -63,12 +63,59 @@ namespace {
 [[maybe_unused]] constexpr const char* kYellow = "\033[33m";
 [[maybe_unused]] constexpr const char* kRed = "\033[31m";
 [[maybe_unused]] constexpr const char* kCyan = "\033[36m";
+[[maybe_unused]] constexpr const char* kAccent = "\033[38;2;91;58;153m";  // badge purple
 [[maybe_unused]] constexpr const char* kAltOn = "\033[?1049h\033[H";
 [[maybe_unused]] constexpr const char* kAltOff = "\033[?1049l";
 [[maybe_unused]] constexpr const char* kMark = "≡";  // strata: brand mark
 
+// Banner-style gate for all CLI chrome: color only when NO_COLOR is unset.
+// (The TUI itself already requires a TTY; line-mode loops combine this with
+// an isatty(stdout) check via cli_color_on below.)
+[[maybe_unused]] bool term_color_on() {
+  const char* no_color = std::getenv("NO_COLOR");
+  return no_color == nullptr || no_color[0] == '\0';
+}
+
+[[maybe_unused]] bool cli_color_on() {
+  if (!term_color_on()) {
+    return false;
+  }
+#if defined(_WIN32)
+  return ::_isatty(::_fileno(stdout)) != 0;
+#else
+  return ::isatty(STDOUT_FILENO) != 0;
+#endif
+}
+
+// Strip ANSI CSI sequences (SGR etc.) for NO_COLOR / non-TTY output.
+[[maybe_unused]] std::string strip_ansi(const std::string& s) {
+  std::string out;
+  out.reserve(s.size());
+  std::string::size_type i = 0;
+  while (i < s.size()) {
+    const unsigned char ch = static_cast<unsigned char>(s[i]);
+    if (ch == 0x1BU && i + 1 < s.size() && s[i + 1] == '[') {
+      i += 2;
+      while (i < s.size()) {
+        const unsigned char mid = static_cast<unsigned char>(s[i]);
+        ++i;
+        if (mid >= 0x40U && mid <= 0x7EU) {
+          break;
+        }
+      }
+      continue;
+    }
+    out += s[i];
+    ++i;
+  }
+  return out;
+}
+
 // Reservoir mini-logo: layered strata cut by a vertical wellbore.
-[[maybe_unused]] std::string logo_block() {
+[[maybe_unused]] std::string logo_block(bool color = true) {
+  if (!color) {
+    return " ---|------\n ---|------\n ---|------";
+  }
   const std::string layer = std::string(kDim) + " ━━━";
   const std::string layer2 = std::string(kDim) + " ───";
   const std::string well = std::string(kBoldMagenta) + "┃" + kReset;
@@ -1344,8 +1391,14 @@ struct ToolCall {
 #if defined(_WIN32)
 // ── Windows: plain line loop ────────────────────────────────────────────
 [[maybe_unused]] int windows_line_repl() {
-  std::cout << "◉ haql-rs chat (line mode — full TUI needs a POSIX terminal)\n"
-            << "Type /help for commands, /exit to quit.\n";
+  const bool color = cli_color_on();
+  if (color) {
+    std::cout << "◉ haql-rs chat (line mode — full TUI needs a POSIX terminal)\n"
+              << "Type /help for commands, /exit to quit.\n";
+  } else {
+    std::cout << "haql-rs chat (line mode - full TUI needs a POSIX terminal)\n"
+              << "Type /help for commands, /exit to quit.\n";
+  }
   std::vector<ChatMsg> history = load_chat_history();
   std::string line;
   while (true) {
@@ -1967,7 +2020,7 @@ class Tui {
     license_detail_ = detail;
     hwid_ = hwid;
     push('s',
-         logo_block() + "\n" +
+         logo_block(color_) + "\n" +
              std::string("haql-rs v0.1.6  ·  C++20  ·  PINN Reservoir Engine\n") +
              (licensed_ ? std::string("Licensed: ") + license_detail_
                         : std::string("Unlicensed — /license to activate "
@@ -1978,7 +2031,19 @@ class Tui {
              kReset);
   }
 
+  // Single plain status line, printed once at startup (never per turn):
+  // "haql-rs · <model> · <status>".
+  std::string startup_line() const {
+    const std::string status =
+        licensed_ ? ("licensed: " + license_detail_) : "unlicensed";
+    if (!color_) {
+      return "haql-rs - " + model_name() + " - " + status + "\n";
+    }
+    return "haql-rs · " + model_name() + " · " + status + "\n";
+  }
+
   int run() {
+    std::cout << startup_line() << std::flush;
     RawGuard raw;
     if (!raw.active()) {
       return 1;  // caller routes non-TTY elsewhere; raw failure is fatal
@@ -2019,6 +2084,8 @@ class Tui {
   // — state —
   std::vector<Entry> transcript_;
   std::string input_;
+  // Banner-style gate: no color codes or box-drawing when NO_COLOR is set.
+  const bool color_ = term_color_on();
   std::size_t cursor_ = 0;
   std::vector<std::string> input_history_;
   std::size_t hist_pos_ = 0;  // input_history_.size() == live draft
@@ -2114,28 +2181,44 @@ class Tui {
     const int wrap_margin = 4;
     const std::size_t wrap_w = static_cast<std::size_t>(
         cols > wrap_margin ? cols - wrap_margin : 40);
+    // Wrap transcript. Turns are separated by a single blank line; labels
+    // are color-coded and unobtrusive (user: none, assistant: accent,
+    // error: red, system: none). Red is reserved for genuine failures —
+    // routing/confirmation entries use the neutral system style.
+    const char* c_acc = color_ ? kAccent : "";
+    const char* c_dim = color_ ? kDim : "";
+    const char* c_red = color_ ? kRed : "";
+    const char* c_yel = color_ ? kYellow : "";
+    const char* c_rst = color_ ? kReset : "";
     std::vector<std::string> lines;  // coloured display lines
+    bool first_entry = true;
     for (const Entry& entry : transcript_) {
-      std::string label;
-      const char* color = kReset;
-      if (entry.kind == 'u') {
-        label = std::string(kMagenta) + "┃" + kReset + " " + kDim + "user" +
-                kReset;
-        color = kReset;
-      } else if (entry.kind == 'a') {
-        label = std::string(kMagenta) + "┃" + kReset + " " + kBoldMagenta +
-                "haql-rs" + kReset;
-        color = kReset;
-      } else if (entry.kind == 'e') {
-        label = std::string(kRed) + "┃ error" + kReset;
-        color = kRed;
-      } else {
-        label = std::string(kDim) + "┃" + kReset;
-        color = kDim;
+      if (!first_entry) {
+        lines.emplace_back("");
       }
-      lines.push_back(label);
-      for (const std::string& wrapped : wrap_plain(entry.text, wrap_w)) {
-        lines.push_back(std::string("  ") + color + wrapped + kReset);
+      first_entry = false;
+      const std::string text =
+          color_ ? entry.text : strip_ansi(entry.text);
+      std::string label;
+      std::string body_color = c_rst;
+      std::string indent = "  ";
+      if (entry.kind == 'u') {
+        // User input: dim gray, no label, shown as typed.
+        body_color = c_dim;
+        indent.clear();
+      } else if (entry.kind == 'a') {
+        label = std::string(c_acc) + "haql-rs" + c_rst;
+      } else if (entry.kind == 'e') {
+        label = std::string(c_red) + "error" + c_rst;
+        body_color = c_red;
+      } else {
+        body_color = c_dim;
+      }
+      if (!label.empty()) {
+        lines.push_back(label);
+      }
+      for (const std::string& wrapped : wrap_plain(text, wrap_w)) {
+        lines.push_back(indent + body_color + wrapped + c_rst);
       }
     }
 
@@ -2153,7 +2236,7 @@ class Tui {
       box_content = max_box;
     }
 
-    const int header_rows = 2;
+    const int header_rows = 0;
     const int hint_rows = 1;
     const int box_rows = static_cast<int>(box_content) + 2;
     int avail = rows - header_rows - hint_rows - box_rows;
@@ -2175,23 +2258,8 @@ class Tui {
 
     std::ostringstream out;
     out << "\033[H\033[?25l";
-    // Header.
-    {
-      std::ostringstream left;
-      left << kBoldMagenta << kMark << " haql-rs" << kReset << kDim << "  /  " << kReset
-           << model_name() << kDim << "  ─  " << kReset << license_short();
-      const std::size_t left_w = visible_len(left.str());
-      std::string pad;
-      const std::string clock = last_minute_;
-      const std::size_t right_w = clock.size();
-      const std::size_t cols_sz = static_cast<std::size_t>(cols);
-      if (left_w + right_w + 2 < cols_sz) {
-        pad = std::string(cols_sz - left_w - right_w, ' ');
-      }
-      out << left.str() << kDim << pad << clock << kReset << "\033[K\r\n";
-      out << kDim << std::string(static_cast<std::size_t>(cols), '-') << kReset
-          << "\033[K\r\n";
-    }
+    // No per-turn header: the "haql-rs · <model> · <status>" line is printed
+    // once at startup (see run()). Transcript starts immediately.
     // Transcript window.
     for (std::size_t row = 0; row < avail_sz; ++row) {
       const std::size_t idx = start + row;
@@ -2208,36 +2276,52 @@ class Tui {
         const char glyph =
             kSpin[static_cast<std::size_t>(spin_frame_) %
                   (sizeof(kSpin) - 1)];
-        hint = std::string(kYellow) + " " + glyph +
-               " streaming…  ctrl-c cancel" + kReset;
+        hint = std::string(c_yel) + " " + glyph + " streaming" +
+               (color_ ? "…" : "...") + "  ctrl-c cancel" + c_rst;
       } else if (scroll_ != 0) {
-        hint = std::string(kDim) + " PgUp/PgDn scroll (" +
-               std::to_string(scroll_) + ") · End follows · /help" + kReset;
+        hint = std::string(c_dim) + " PgUp/PgDn scroll (" +
+               std::to_string(scroll_) + ") · End follows · /help" + c_rst;
       } else {
-        hint = std::string(kDim) +
+        hint = std::string(c_dim) +
                " /help commands · /run train · Enter send · Ctrl-J newline · "
                "PgUp scroll · Ctrl-C exit" +
-               kReset;
+               c_rst;
       }
-      out << hint << "\033[K\r\n";
+      out << (color_ ? hint : strip_ansi(hint)) << "\033[K\r\n";
     }
     // Input box.
     {
       const std::size_t cols_sz = static_cast<std::size_t>(cols);
       const std::size_t dash_n = (cols_sz > 11) ? (cols_sz - 11) : 10;
-      out << kDim << "┌─ input " << std::string(dash_n, '-') << "┐" << kReset
-          << "\033[K\r\n";
+      if (color_) {
+        out << kDim << "┌─ input " << std::string(dash_n, '-') << "┐" << kReset
+            << "\033[K\r\n";
+      } else {
+        out << "-- input " << std::string(dash_n, '-') << "--"
+            << "\033[K\r\n";
+      }
       const std::size_t first_wrap =
           (input_lines.size() > box_content)
               ? (input_lines.size() - box_content)
               : static_cast<std::size_t>(0);
       for (std::size_t row = 0; row < box_content; ++row) {
-        out << kDim << "│ " << kReset << kBold << "❯ " << kReset
-            << input_lines[first_wrap + row] << "\033[K\r\n";
+        const std::string echo =
+            color_ ? input_lines[first_wrap + row]
+                   : strip_ansi(input_lines[first_wrap + row]);
+        if (color_) {
+          out << kDim << "│ " << kReset << kBold << "❯ " << kReset << echo
+              << "\033[K\r\n";
+        } else {
+          out << "| > " << echo << "\033[K\r\n";
+        }
       }
       const std::size_t bottom_n = (cols_sz > 2) ? (cols_sz - 2) : 10;
-      out << kDim << "└" << std::string(bottom_n, '-') << "┘" << kReset
-          << "\033[K";
+      if (color_) {
+        out << kDim << "└" << std::string(bottom_n, '-') << "┘" << kReset
+            << "\033[K";
+      } else {
+        out << std::string(cols_sz, '-') << "\033[K";
+      }
     }
     // Place cursor: map cursor_ byte offset to wrapped row/col.
     {
@@ -3417,10 +3501,16 @@ FallbackNlOutcome fallback_nl_flow(const std::string& raw_text,
 }
 
 void fallback_repl() {
+  const bool color = cli_color_on();
   const bool interactive = ::isatty(STDIN_FILENO) != 0;
   if (interactive) {
-    std::cout << "◉ haql-rs chat (line mode — pipe a TTY for the full TUI)\n"
-              << "Type /help for commands, /exit to quit.\n";
+    if (color) {
+      std::cout << "◉ haql-rs chat (line mode — pipe a TTY for the full TUI)\n"
+                << "Type /help for commands, /exit to quit.\n";
+    } else {
+      std::cout << "haql-rs chat (line mode - pipe a TTY for the full TUI)\n"
+                << "Type /help for commands, /exit to quit.\n";
+    }
   }
   std::vector<ChatMsg> history = load_chat_history();
   std::string model_override;
@@ -3770,8 +3860,12 @@ void fallback_repl() {
         history.pop_back();
         continue;
       }
-      std::cout << "\n" << kBoldMagenta << "haql-rs" << kReset << "\n"
-                << std::flush;
+      if (color) {
+        std::cout << "\n" << kBoldMagenta << "haql-rs" << kReset << "\n"
+                  << std::flush;
+      } else {
+        std::cout << "\nhaql-rs\n" << std::flush;
+      }
       std::string full;
       bool failed_turn = false;
       for (int round = 0; round < 3; ++round) {
@@ -3792,7 +3886,11 @@ void fallback_repl() {
           break;
         }
         if (!res.ok) {
-          std::cout << kRed << res.error << kReset << "\n";
+          if (color) {
+            std::cout << kRed << res.error << kReset << "\n";
+          } else {
+            std::cout << res.error << "\n";
+          }
           failed_turn = true;
           break;
         }
@@ -3800,8 +3898,13 @@ void fallback_repl() {
         if (!tool.has_value() || round == 2) {
           break;
         }
-        std::cout << "⚙ " << tool->name << " `" << tool->args << "` — running…"
-                  << std::flush;
+        if (color) {
+          std::cout << "⚙ " << tool->name << " `" << tool->args << "` — running…"
+                    << std::flush;
+        } else {
+          std::cout << "* " << tool->name << " `" << tool->args << "` - running..."
+                    << std::flush;
+        }
         int tool_code = 0;
         const std::string tool_out = run_agent_tool(*tool, tool_code);
         std::cout << " exit " << tool_code << "\n" << std::flush;
