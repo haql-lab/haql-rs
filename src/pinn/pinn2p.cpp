@@ -1,6 +1,9 @@
 #include "haql/pinn/pinn2p.h"
+#include "haql/io/history_data.h"
 #include <algorithm>
 #include <cmath>
+#include <string>
+#include <unordered_map>
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -363,7 +366,7 @@ void TwoPhasePINNSolver::train(
   // epoch, the effective lambda is scaled so every component contributes
   // ~target_loss to the total.
   Real ema_o = 1.0, ema_g = 1.0, ema_bc = 1.0;
-  Real ema_ic = 1.0, ema_well = 1.0, ema_bounds = 1.0;
+  Real ema_ic = 1.0, ema_well = 1.0, ema_bounds = 1.0, ema_data = 1.0;
   Real ema_decay = 0.9;
   Real target_loss = 1.0;
 
@@ -372,6 +375,52 @@ void TwoPhasePINNSolver::train(
                        reservoir_.producer_well().y);
   well_xy.emplace_back(reservoir_.injector_well().x,
                        reservoir_.injector_well().y);
+
+  // ── Shut-in reference scales (per-well, per-field) ────────────────
+  // A shut-in observation has obs_v == 0 exactly (blank = no observation,
+  // preserved by the CSV parser). The old floor (10 for rates, 100 for BHP)
+  // made a large misprediction at a shut-in dominate loss_data, e.g.
+  // (68000/10)^2 ≈ 4.7e7 vs ~0.01 for normal 10%-error terms.
+  // Fix: for a zero-rate row, normalize by that well's own typical
+  // magnitude = max |non-zero observed| for the same well_id and same
+  // field across the whole history-data file, clamped to never go below
+  // the existing floor. Non-zero observations are untouched (bit-identical
+  // path below). Rationale vs alternatives:
+  //   - Bigger fixed floor (e.g. 1000) just moves the problem and
+  //     under-weights genuinely small wells; per-well max scales with
+  //     something meaningful instead of a global constant.
+  //   - Max (not mean/median/percentile): deterministic, O(N), no sorting
+  //     or arbitrary percentile choice; for small per-well histories
+  //     (tens of rows) percentile ≈ max anyway. Max is the most
+  //     conservative choice (largest scale → strongest dominance guard),
+  //     so a shut-in error comparable to normal production yields O(1).
+  //   - Fallback: if a well has no non-zero history for that field at all
+  //     (all-zero or all-blank for the field), there is no reference to
+  //     use and the scale would be 0 — fall back to the existing fixed
+  //     floor (10 / 100) only in that degenerate case.
+  std::unordered_map<std::string, Real> ref_oil_by_well;
+  std::unordered_map<std::string, Real> ref_gas_by_well;
+  std::unordered_map<std::string, Real> ref_bhp_by_well;
+  for (const auto& ob : history_data_) {
+    if (ob.rate_oil && *ob.rate_oil != 0.0) {
+      Real a = std::abs(*ob.rate_oil);
+      auto it = ref_oil_by_well.find(ob.well_id);
+      if (it == ref_oil_by_well.end() || a > it->second)
+        ref_oil_by_well[ob.well_id] = a;
+    }
+    if (ob.rate_gas && *ob.rate_gas != 0.0) {
+      Real a = std::abs(*ob.rate_gas);
+      auto it = ref_gas_by_well.find(ob.well_id);
+      if (it == ref_gas_by_well.end() || a > it->second)
+        ref_gas_by_well[ob.well_id] = a;
+    }
+    if (ob.bhp_psi && *ob.bhp_psi != 0.0) {
+      Real a = std::abs(*ob.bhp_psi);
+      auto it = ref_bhp_by_well.find(ob.well_id);
+      if (it == ref_bhp_by_well.end() || a > it->second)
+        ref_bhp_by_well[ob.well_id] = a;
+    }
+  }
 
   // ── Reference-pressure anchor points ──────────────────────────────
   // Break the pure-Neumann null space by penalising deviation from
@@ -430,13 +479,19 @@ void TwoPhasePINNSolver::train(
       reservoir_.set_sigma(cur_sigma);
     }
 
-    // ── Adaptive weights (user lambda * inverse EMA) ─────────────────
-    Real w_o     = lambda_o * (target_loss / ema_o);
-    Real w_g     = lambda_g * (target_loss / ema_g);
-    Real w_bc    = lambda_bc * (target_loss / ema_bc);
-    Real w_ic    = 0.5 * (lambda_icp + lambda_ics) * (target_loss / ema_ic);
-    Real w_well  = lambda_well * (target_loss / ema_well);
-    Real w_bounds = lambda_icp * (target_loss / ema_bounds);
+    // ── Adaptive weights (user lambda * inverse EMA) with floor + cap ──
+    // (a) floor ema at 1e-4 so 1/ema ≤ 1e4 → prevents w blowup when loss→0 (oil 1e-8 → ema 1e-8 → w 1e8 without floor)
+    //     1e-4 is 10× below smallest meaningful non-zero loss (gas/mass ~1e-3) so gas/mass untouched, oil capped at 1e4 not 1e8
+    // (b) hard cap at 100× initial (w_init=lambda) as safety net: w_o≤100, w_g≤100, w_bc≤200, w_ic≤500, w_bounds≤500, w_well≤50
+    constexpr Real ema_floor = 1e-4;
+    auto capped = [](Real w, Real lambda_init, Real cap_mult=100.0){ return std::min(w, cap_mult * lambda_init); };
+    Real w_o     = capped(lambda_o * (target_loss / std::max(ema_o, ema_floor)), lambda_o);
+    Real w_g     = capped(lambda_g * (target_loss / std::max(ema_g, ema_floor)), lambda_g);
+    Real w_bc    = capped(lambda_bc * (target_loss / std::max(ema_bc, ema_floor)), lambda_bc);
+    Real w_ic    = capped(0.5 * (lambda_icp + lambda_ics) * (target_loss / std::max(ema_ic, ema_floor)), 0.5*(lambda_icp+lambda_ics));
+    Real w_well  = capped(lambda_well * (target_loss / std::max(ema_well, ema_floor)), lambda_well);
+    Real w_bounds = capped(lambda_icp * (target_loss / std::max(ema_bounds, ema_floor)), lambda_icp);
+    Real w_data  = history_data_.empty() ? 0.0 : capped(lambda_data_ * (target_loss / std::max(ema_data, ema_floor)), lambda_data_);
 
 Index n_rar = static_cast<Index>(rar_points_.size());
     Index n_well_pde_total = n_well_pde_ * 2;
@@ -474,12 +529,16 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         },
         0.0, 1.0, 0.0, 1.0, t_min, t_max,
         5, 0.7);
-      // Initialize boundary and initial as empty/uniform
+      // sample_2d args are (n_interior, n_boundary, n_initial): request
+      // exactly the set we need from each call. (Previously n_initial was
+      // passed as n_interior with n_initial=0, leaving colloc.initial EMPTY
+      // and crashing in the IC block with out_of_range whenever adaptive
+      // collocation was off; boundary count also used n_initial.)
       colloc.boundary = sampler_.sample_2d(
-        n_boundary, n_initial, 0,
+        0, n_boundary, 0,
         0.0, 1.0, 0.0, 1.0, t_min, t_max).boundary;
       colloc.initial = sampler_.sample_2d(
-        n_initial, 0, 0,
+        0, 0, n_initial,
         0.0, 1.0, 0.0, 1.0, t_min, t_max).initial;
     }
 
@@ -507,6 +566,7 @@ Index n_rar = static_cast<Index>(rar_points_.size());
 
     Real loss_o = 0.0, loss_g = 0.0;
     Real loss_well = 0.0;
+    Real loss_data = 0.0;
     Real total_weight_sum = 0.0;
 
     std::vector<EvalPt> evals;
@@ -516,7 +576,7 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         evals.push_back({x, y, t, gp, gs});
     };
     // Per-term gradient norm accumulators (for first 5 epochs diagnostics)
-    Real gnorm_o = 0, gnorm_g = 0, gnorm_bc = 0, gnorm_ic = 0, gnorm_bounds = 0, gnorm_well = 0, gnorm_mass = 0, gnorm_anchor = 0;
+    Real gnorm_o = 0, gnorm_g = 0, gnorm_bc = 0, gnorm_ic = 0, gnorm_bounds = 0, gnorm_well = 0, gnorm_mass = 0, gnorm_anchor = 0, gnorm_data = 0;
 
     auto nn_fn = [this](Real xp, Real yp, Real tp) {
       return model_->forward_raw(xp, yp, tp);
@@ -1098,6 +1158,138 @@ Index n_rar = static_cast<Index>(rar_points_.size());
       }
     }
 
+    // ── Data-fitting loss (supervised) ───────────────────────────────
+    // For each observation, evaluate NN at (x,y,t) and compare predicted
+    // bhp (p* p_i), oil rate and gas rate (via Peaceman) to observed values.
+    // Normalized per-field to avoid scale dominance.
+    if (!history_data_.empty()) {
+      // Helper to compute predicted values for a given p_nd, Sg
+      auto pred_for_data = [&](Real p_nd, Real Sg, Real x, Real y) -> std::tuple<Real,Real,Real> {
+        Real p_dim = p_nd * reservoir_.p_i();
+        Real kro = reservoir_.kro(Sg);
+        Real krg = reservoir_.krg(Sg);
+        Real muo = reservoir_.muo(p_nd);
+        Real mug = reservoir_.mug(p_nd);
+        Real Bo = reservoir_.Bo(p_nd);
+        Real Bg = reservoir_.Bg(p_nd);
+        Real Rs = reservoir_.Rs(p_nd);
+        Real pwf_prod = reservoir_.producer_well().p_wf;
+        // WI for oil and gas at this location (using base WI, could use local k)
+        Real WI_o = reservoir_.peaceman().oil_WI(kro, muo, Bo);
+        Real WI_g = reservoir_.peaceman().gas_WI(krg, mug, Bg);
+        Real dp = p_dim - pwf_prod;
+        if (dp < 0) dp = 0; // no negative oil rate
+        Real q_o_pred = WI_o * dp; // STB/day (oil_WI already includes 1/Bo)
+        // Gas: free gas + dissolved gas
+        Real q_g_free = WI_g * dp / 1000.0; // Mscf/day
+        Real q_g_pred = q_g_free + Rs * q_o_pred / 1000.0; // total gas Mscf/day
+        Real bhp_pred = p_dim;
+        (void)x; (void)y;
+        return {q_o_pred, q_g_pred, bhp_pred};
+      };
+
+      for (const auto& obs : history_data_) {
+        // Evaluate NN at obs (x,y,t) — use pre-IDW values so that data
+        // at wells still provides gradient even when IDW hard-pins wells.
+        // Physics losses respect IDW, but supervised data must bypass it;
+        // otherwise d_constrain/d_raw = 0 at wells and loss_data never learns.
+        auto raw = model_->forward_raw(obs.x, obs.y, obs.t);
+        Real p_raw = raw.first, s_raw = raw.second;
+        Real dp_h, ds_h;
+        auto [p_h, s_h] = hard_ic_adjust(p_raw, s_raw, obs.t, dp_h, ds_h);
+        Real p_nd = p_h, Sg = s_h;
+        Real dcdp = dp_h, dcds = ds_h;
+
+        // Compute normalized squared errors for each present field
+        Real obs_loss = 0.0;
+        Real dL_dp = 0.0, dL_ds = 0.0;
+        // Use finite difference for gradients (perturb p_nd and Sg)
+        // First compute base loss for this observation
+        auto compute_obs_loss = [&](Real pp, Real ss) -> Real {
+          auto [qo, qg, bhp] = pred_for_data(pp, ss, obs.x, obs.y);
+          Real l = 0.0;
+          if (obs.rate_oil) {
+            Real obs_v = *obs.rate_oil;
+            Real scale;
+            if (obs_v != 0.0) {
+              // Flowing observation: verified path, do not touch.
+              scale = std::max(std::abs(obs_v), 1.0);
+              // also clamp small values to avoid huge relative error for near-zero rates
+              if (scale < 10.0) scale = 10.0;
+            } else {
+              // Shut-in (observed 0): reference-scale guard — normalize by
+              // this well's own max non-zero oil rate, never below the 10.0
+              // floor; fallback to 10.0 when the well has no non-zero oil
+              // history at all (avoids a scale of exactly 0).
+              scale = 10.0;
+              auto it = ref_oil_by_well.find(obs.well_id);
+              if (it != ref_oil_by_well.end() && it->second > 0.0) {
+                scale = it->second;
+                if (scale < 10.0) scale = 10.0;
+              }
+            }
+            Real e = (qo - obs_v) / scale;
+            l += e*e;
+          }
+          if (obs.rate_gas) {
+            Real obs_v = *obs.rate_gas;
+            Real scale;
+            if (obs_v != 0.0) {
+              // Flowing observation: verified path, do not touch.
+              scale = std::max(std::abs(obs_v), 1.0);
+              if (scale < 10.0) scale = 10.0;
+            } else {
+              // Shut-in (observed 0): same guard on the gas field.
+              scale = 10.0;
+              auto it = ref_gas_by_well.find(obs.well_id);
+              if (it != ref_gas_by_well.end() && it->second > 0.0) {
+                scale = it->second;
+                if (scale < 10.0) scale = 10.0;
+              }
+            }
+            Real e = (qg - obs_v) / scale;
+            l += e*e;
+          }
+          if (obs.bhp_psi) {
+            Real obs_v = *obs.bhp_psi;
+            Real scale;
+            if (obs_v != 0.0) {
+              scale = std::max(std::abs(obs_v), 100.0);
+            } else {
+              // Degenerate 0-psi observation: same guard on BHP scale.
+              scale = 100.0;
+              auto it = ref_bhp_by_well.find(obs.well_id);
+              if (it != ref_bhp_by_well.end() && it->second > 0.0) {
+                scale = it->second;
+                if (scale < 100.0) scale = 100.0;
+              }
+            }
+            // alternative: use p_i as scale for bhp to match pressure normalization (p_i=4800)
+            // Use observed scale but also consider p_i
+            // Use max of observed and p_i/10 to avoid too small scale for low bhp
+            Real e = (bhp - obs_v) / scale;
+            l += e*e;
+          }
+          return l;
+        };
+        Real base = compute_obs_loss(p_nd, Sg);
+        obs_loss = base;
+        // Finite diff gradients
+        Real pd = 1e-6;
+        Real loss_p = compute_obs_loss(p_nd + pd, Sg);
+        Real loss_s = compute_obs_loss(p_nd, Sg + pd);
+        dL_dp = (loss_p - base) / pd;
+        dL_ds = (loss_s - base) / pd;
+
+        loss_data += obs_loss;
+        // Scale gradients by w_data and chain rule through constraints
+        Real gp = w_data * dL_dp * dcdp;
+        Real gs = w_data * dL_ds * dcds;
+        add_grad(obs.x, obs.y, obs.t, gp, gs);
+        gnorm_data += gp*gp + gs*gs;
+      }
+    }
+
     // ── Total loss ──────────────────────────────────────────────────
     Real total_loss = w_o * loss_o + w_g * loss_g
                     + w_bc * loss_bc
@@ -1105,6 +1297,7 @@ Index n_rar = static_cast<Index>(rar_points_.size());
                     + w_bounds * loss_bounds
                     + w_sg_global * loss_sg_global
                     + w_well * loss_well
+                    + w_data * loss_data
                     + lambda_mass_conservation_ * loss_mass
                     + lambda_anchor * loss_anchor;
 
@@ -1115,12 +1308,16 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     ema_ic    = ema_decay * ema_ic    + (1.0 - ema_decay) * loss_ic;
     ema_well  = ema_decay * ema_well  + (1.0 - ema_decay) * loss_well;
     ema_bounds = ema_decay * ema_bounds + (1.0 - ema_decay) * loss_bounds;
+    if (!history_data_.empty()) ema_data = ema_decay * ema_data + (1.0 - ema_decay) * loss_data;
 
     last_total = total_loss;
     // Track best checkpoints: weighted (legacy) and fixed-physical (oil+gas+bc)
     // Fixed uses constant lambdas 1,1,2 so two equally accurate physical states
-    // don't get reordered by EMA weight shifts.
+    // don't get reordered by EMA weight shifts. When history data is present,
+    // the user's fixed lambda_data weights the data term too — otherwise the
+    // restored checkpoint would ignore data fit entirely (no-op when no data).
     Real fixed_physical = loss_o + loss_g + 2.0 * loss_bc; // (a) fixed-weight
+    if (!history_data_.empty()) fixed_physical += lambda_data_ * loss_data;
     Real raw_oil_gas = loss_o + loss_g; // (b) raw
     (void)raw_oil_gas;
     if (total_loss < best_total) {
@@ -1137,19 +1334,20 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     }
 
     if (epoch_cb_)
-      epoch_cb_(static_cast<int>(epoch), loss_o, loss_g, loss_bc, loss_ic, loss_bounds, loss_well, loss_mass, loss_anchor, total_loss);
+      epoch_cb_(static_cast<int>(epoch), loss_o, loss_g, loss_bc, loss_ic, loss_bounds, loss_well, loss_mass, loss_anchor, loss_data, total_loss);
     // ── Log effective per-term adaptive weights (EMA) every epoch ───────
     // w_mass and w_anchor are fixed (not EMA), others are lambda * (1/ema)
-    if (weight_cb_) weight_cb_(static_cast<int>(epoch), w_o, w_g, w_bc, w_ic, w_bounds, w_well, lambda_mass_conservation_, lambda_anchor);
+    if (weight_cb_) weight_cb_(static_cast<int>(epoch), w_o, w_g, w_bc, w_ic, w_bounds, w_well, lambda_mass_conservation_, lambda_anchor, w_data);
     {
-      // Human-readable + JSON for analysis: print weight vs raw loss to diagnose BC deprioritization
       std::cerr << "__HAQL_WEIGHTS__ {\"epoch\":" << epoch
                 << ",\"w_o\":" << w_o << ",\"w_g\":" << w_g << ",\"w_bc\":" << w_bc
                 << ",\"w_ic\":" << w_ic << ",\"w_bounds\":" << w_bounds << ",\"w_well\":" << w_well
+                << ",\"w_data\":" << w_data
                 << ",\"w_mass\":" << lambda_mass_conservation_ << ",\"w_anchor\":" << lambda_anchor
                 << ",\"ema_o\":" << ema_o << ",\"ema_g\":" << ema_g << ",\"ema_bc\":" << ema_bc
-                << ",\"ema_ic\":" << ema_ic << ",\"loss_o\":" << loss_o << ",\"loss_g\":" << loss_g
-                << ",\"loss_bc\":" << loss_bc << ",\"loss_ic\":" << loss_ic << ",\"total\":" << total_loss << "}\n";
+                << ",\"ema_ic\":" << ema_ic << ",\"ema_data\":" << ema_data << ",\"ema_bounds\":" << ema_bounds
+                << ",\"loss_o\":" << loss_o << ",\"loss_g\":" << loss_g
+                << ",\"loss_bc\":" << loss_bc << ",\"loss_ic\":" << loss_ic << ",\"loss_data\":" << loss_data << ",\"total\":" << total_loss << "}\n";
     }
     // ── Log per-term gradient norms for first 5 epochs (diagnose detached oil/gas) ─
     if (epoch < 5) {
@@ -1163,7 +1361,8 @@ Index n_rar = static_cast<Index>(rar_points_.size());
                 << ",\"gnorm_well\":" << gnorm(gnorm_well)
                 << ",\"gnorm_mass\":" << gnorm(gnorm_mass)
                 << ",\"gnorm_anchor\":" << gnorm(gnorm_anchor)
-                << ",\"gnorm_total\":" << gnorm(gnorm_o+gnorm_g+gnorm_bc+gnorm_ic+gnorm_bounds+gnorm_well+gnorm_mass+gnorm_anchor)
+                << ",\"gnorm_data\":" << gnorm(gnorm_data)
+                << ",\"gnorm_total\":" << gnorm(gnorm_o+gnorm_g+gnorm_bc+gnorm_ic+gnorm_bounds+gnorm_well+gnorm_mass+gnorm_anchor+gnorm_data)
                 << "}\n";
     }
 

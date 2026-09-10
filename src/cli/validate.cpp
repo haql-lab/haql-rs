@@ -1,6 +1,7 @@
 #include "haql/cli/validate.h"
 #include "haql/cli/terminal.h"
 #include "haql/io/csv.h"
+#include "haql/io/history_data.h"
 #include "haql/pinn/pinn2p.h"
 #include "haql/pinn/twophase.h"
 #include <algorithm>
@@ -43,6 +44,21 @@ int cmd_validate(const ParsedArgs& args) {
   solver.set_well_weight(50.0, 0.12);
   solver.set_idw_enabled(true);
   solver.set_well_targets(TARGET_P_INJ, TARGET_P_PROD, TARGET_SG_INJ, TARGET_SG_PROD);
+  bool with_data = !args.with_data.empty();
+  if (with_data) {
+    try {
+      auto obs = parse_history_data(args.with_data, 100.0);
+      solver.set_history_data(std::move(obs));
+      solver.set_lambda_data(1.0);
+      if (!args.quiet) {
+        std::cout << "[validate] with-data: loaded " << solver.history_data().size()
+                  << " observations from " << args.with_data << "\n";
+      }
+    } catch (const std::exception& e) {
+      std::cerr << "[validate] --with-data: " << e.what() << "\n";
+      return 1;
+    }
+  }
   term.phase_done();
 
   Index n_epochs = static_cast<Index>(std::max(50, args.epochs));
@@ -123,6 +139,11 @@ int cmd_validate(const ParsedArgs& args) {
             << "  Tolerance: " << std::setprecision(0) << tol_p
             << " psi (pressure), " << std::setprecision(4) << tol_sg
             << " (saturation)\n\n";
+
+  if (with_data && !all_pass) {
+    std::cout << "\n  \033[33mWARNING: physics accuracy degraded with --with-data — consider tuning --lambda-data / w_data\033[0m\n";
+    std::cout << "  (loss_data active: " << solver.history_data().size() << " obs, lambda_data=" << solver.lambda_data() << ")\n\n";
+  }
 
   if (all_pass) {
     term.success("All validation checks PASSED");

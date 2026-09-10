@@ -56,14 +56,29 @@ inline std::string ai_response_snippet(const std::string& trimmed,
 
 // Plays the role of the "parse exception" in ResponseParseError messages:
 // why SSE/JSON extraction produced no answer text.
+//
+// Reasoning separation (Claude-style): `reasoning_content` / `reasoning` /
+// `thinking` fields are a separate channel and are NEVER answer text. A body
+// carrying only those fields is still "no text" — the message says so
+// explicitly so users know to pick a non-reasoning model.
 inline std::string describe_parse_problem(const std::string& trimmed_body) {
   if (trimmed_body.find("data:") == std::string::npos) {
     return "no SSE 'data:' lines in response body";
   }
+  const bool has_thinking =
+      trimmed_body.find("\"reasoning_content\"") != std::string::npos ||
+      trimmed_body.find("\"reasoning\"") != std::string::npos ||
+      trimmed_body.find("\"thinking\"") != std::string::npos ||
+      trimmed_body.find("thinking_delta") != std::string::npos ||
+      trimmed_body.find("reasoning_content") != std::string::npos;
   if (trimmed_body.find("\"content\"") != std::string::npos ||
       trimmed_body.find("\"text\"") != std::string::npos) {
     return "SSE 'content'/'text' fields present but all empty — model "
            "returned no text";
+  }
+  if (has_thinking) {
+    return "SSE carried only reasoning/thinking deltas and no 'content'/'text' "
+           "— model returned no answer text (use a non-reasoning model)";
   }
   return "SSE 'data:' lines present but no 'content'/'text' delta field";
 }
@@ -208,6 +223,11 @@ inline bool ai_response_extract_string(const std::string& body,
 // (OpenAI `choices[].message.content`), then "text" (Anthropic
 // `content[].text`, where "content" itself is an array and is skipped).
 // Returns "" when no usable field exists.
+//
+// Reasoning separation: `reasoning_content` / `reasoning` / `thinking` are
+// NEVER answers (Claude streams thinking_delta separately from text_delta).
+// A reasoning-only body extracts to "" so the caller reports a Parse error
+// instead of presenting chain-of-thought as the reply.
 inline std::string extract_plain_json_answer(const std::string& body) {
   std::string out;
   if (ai_response_extract_string(body, "content", out) && !out.empty()) {
@@ -215,20 +235,6 @@ inline std::string extract_plain_json_answer(const std::string& body) {
   }
   out.clear();
   if (ai_response_extract_string(body, "text", out) && !out.empty()) {
-    return out;
-  }
-  // Reasoning models may answer only in thinking fields.
-  out.clear();
-  if (ai_response_extract_string(body, "reasoning_content", out) &&
-      !out.empty()) {
-    return out;
-  }
-  out.clear();
-  if (ai_response_extract_string(body, "reasoning", out) && !out.empty()) {
-    return out;
-  }
-  out.clear();
-  if (ai_response_extract_string(body, "thinking", out) && !out.empty()) {
     return out;
   }
   return "";

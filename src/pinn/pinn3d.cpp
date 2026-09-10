@@ -365,13 +365,15 @@ void TwoPhasePINNSolver3D::train(
       reservoir_.set_sigma_z(cur_z);
     }
 
-    // Adaptive weights
-    Real w_o     = lambda_o * (target_loss / ema_o);
-    Real w_g     = lambda_g * (target_loss / ema_g);
-    Real w_bc    = lambda_bc * (target_loss / ema_bc);
-    Real w_ic    = 0.5 * (lambda_icp + lambda_ics) * (target_loss / ema_ic);
-    Real w_well  = lambda_well * (target_loss / ema_well);
-    Real w_bounds = lambda_icp * (target_loss / ema_bounds);
+    // Adaptive weights with floor + cap (same as 2D: ema floor 1e-4, cap 100×)
+    constexpr Real ema_floor = 1e-4;
+    auto capped = [](Real w, Real lambda_init, Real cap_mult=100.0){ return std::min(w, cap_mult * lambda_init); };
+    Real w_o     = capped(lambda_o * (target_loss / std::max(ema_o, ema_floor)), lambda_o);
+    Real w_g     = capped(lambda_g * (target_loss / std::max(ema_g, ema_floor)), lambda_g);
+    Real w_bc    = capped(lambda_bc * (target_loss / std::max(ema_bc, ema_floor)), lambda_bc);
+    Real w_ic    = capped(0.5 * (lambda_icp + lambda_ics) * (target_loss / std::max(ema_ic, ema_floor)), 0.5*(lambda_icp+lambda_ics));
+    Real w_well  = capped(lambda_well * (target_loss / std::max(ema_well, ema_floor)), lambda_well);
+    Real w_bounds = capped(lambda_icp * (target_loss / std::max(ema_bounds, ema_floor)), lambda_icp);
 
     // 4D collocation: (x, y, z, t) — interior points include well-PDE + RAR
     Index n_rar = static_cast<Index>(rar_points_.size());

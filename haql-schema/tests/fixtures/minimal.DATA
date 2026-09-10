@@ -1,0 +1,75 @@
+-- Minimal valid ECLIPSE DATA for haql-schema testing
+-- FIELD units, cartesian 10x10x1
+
+TITLE
+  'MINIMAL TEST' /
+
+START
+  1 JAN 2020 /
+
+FIELD
+
+DIMENS
+  10 10 1 /
+
+DX
+  100*100 /
+
+DY
+  100*100 /
+
+DZ
+  100*10 /
+
+PERMX
+  100*215 /
+
+PERMY
+  100*215 /
+
+PERMZ
+  100*21.5 /
+
+PORO
+  100*0.242 /
+
+PVTO
+  300 1.100 0.80 /
+  4000 1.200 0.70 /
+ /
+
+PVDG
+  300 0.0015 0.015 /
+  4000 0.0012 0.016 /
+ /
+
+SWOF
+  0.2 0.0 1.0 0.0 /
+  1.0 1.0 0.0 0.0 /
+ /
+
+EQUIL
+  1000 4000 1500 0 1000 0 1 0 0 /
+
+WELSPECS
+  'INJ' 'G1' 1 1 1000 'WATER' /
+  'PROD' 'G1' 10 10 1000 'OIL' /
+ /
+
+COMPDAT
+  'INJ' 1 1 1 1 'OPEN' 0 100 /
+  'PROD' 10 10 1 1 'OPEN' 0 100 /
+ /
+
+WCONINJE
+  'INJ' 'WATER' 'OPEN' 'RATE' 10000 /
+ /
+
+WCONPROD
+  'PROD' 'OPEN' 'ORAT' 20000 0 0 0 0 1000 /
+ /
+
+TSTEP
+  10 20 30 /
+
+END

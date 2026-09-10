@@ -205,18 +205,22 @@ int main() {
           "error surfaces the body text");
   }
 
-  // ── Reasoning/empty deltas (gpt-oss style) ────────────────────────
+  // ── Reasoning separation (Claude-style) ─────────────────────────────
+  // Thinking is NEVER answer text. A reasoning-only body extracts to ""
+  // so the caller reports a Parse error instead of leaking
+  // chain-of-thought ("We need to respond politely…") as the reply.
   {
-    // Non-streaming body answering only via reasoning_content.
     check(extract_plain_json_answer(
-              "{\"reasoning_content\":\"thought here\"}") == "thought here",
-          "reasoning_content fallback extracted");
-    check(extract_plain_json_answer("{\"reasoning\":\"r1\"}") == "r1",
-          "reasoning fallback extracted");
-    // Real content still wins over thinking fields.
+              "{\"reasoning_content\":\"thought here\"}") == "",
+          "reasoning_content is not an answer");
+    check(extract_plain_json_answer("{\"reasoning\":\"r1\"}") == "",
+          "reasoning is not an answer");
+    check(extract_plain_json_answer("{\"thinking\":\"t\"}") == "",
+          "thinking is not an answer");
+    // Real content still extracts normally.
     check(extract_plain_json_answer(
               "{\"content\":\"hi\",\"reasoning_content\":\"think\"}") == "hi",
-          "content beats reasoning_content");
+          "content still extracts with thinking present");
   }
   {
     // Stream of data lines whose content fields are all empty: the error
@@ -230,12 +234,25 @@ int main() {
           "all-empty error says fields were empty");
   }
   {
-    // Same via the end-to-end glue with a JSON content type.
+    // Same via the end-to-end glue with a JSON content type: reasoning-only
+    // must NOT answer — it is a Parse error naming the reasoning problem.
     const EmptyResolve r = resolve_empty_response(
         200, "{\"choices\":[{\"message\":{\"reasoning_content\":\"plan\"}}]}",
         "application/json", "");
-    check(r.answered, "reasoning-only json answers");
-    check(r.answer == "plan", "reasoning-only answer text kept");
+    check(!r.answered, "reasoning-only json does not answer");
+    check(r.error.kind == ApiErrorKind::Parse, "reasoning-only => Parse");
+  }
+  {
+    // SSE carrying only reasoning deltas reports no answer text (never the
+    // thinking itself).
+    const std::string body =
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan "
+        "here\"}}]}\n\n";
+    const ApiError err = classify_empty_answer(200, body, "");
+    check(err.kind == ApiErrorKind::Parse, "reasoning-only SSE => Parse");
+    check(err.message.find("reasoning") != std::string::npos ||
+              err.message.find("thinking") != std::string::npos,
+          "reasoning-only error names the thinking channel");
   }
 
   if (failures == 0) {

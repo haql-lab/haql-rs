@@ -21,14 +21,17 @@ set(HAQL_SOURCES
   license/license.cpp
   io/csv.cpp
   io/config.cpp
+  io/history_data.cpp
   cli/cli.cpp
   cli/terminal.cpp
   cli/run.cpp
+  cli/eclipse_bridge.cpp
   cli/predict.cpp
   cli/validate.cpp
   cli/status.cpp
   cli/license_cli.cpp
   cli/onboard.cpp
+  cli/agent.cpp
   cli/repl.cpp
   cli/router.cpp
 )
@@ -55,11 +58,13 @@ set(HAQL_HEADERS
   ${CMAKE_SOURCE_DIR}/include/haql/pinn/reservoir3d.h
   ${CMAKE_SOURCE_DIR}/include/haql/io/csv.h
   ${CMAKE_SOURCE_DIR}/include/haql/io/config.h
+  ${CMAKE_SOURCE_DIR}/include/haql/io/history_data.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/cli.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/terminal.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/run.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/repl.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/router.h
+  ${CMAKE_SOURCE_DIR}/include/haql/cli/agent.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/ai_response.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/predict.h
   ${CMAKE_SOURCE_DIR}/include/haql/cli/validate.h
@@ -107,14 +112,34 @@ else()
   endif()
 endif()
 
+# ── haql-schema: canonical reservoir data conversion library ─────────────
+# Zero-dependency C++20 library: grid/rock/fluids/wells/schedule + ECLIPSE parser + CLI serializer
 # No PINN/autograd dependencies — one-directional, reusable by haql-rs run, web API, etc.
+set(HAQL_SCHEMA_SOURCES
+  schema/schema.cpp
+  schema/eclipse_parser.cpp
+  schema/cli_serializer.cpp
 )
+set(HAQL_SCHEMA_HEADERS
+  ${CMAKE_SOURCE_DIR}/include/haql/schema/schema.h
+  ${CMAKE_SOURCE_DIR}/include/haql/schema/units.h
+  ${CMAKE_SOURCE_DIR}/include/haql/schema/eclipse_parser.h
+  ${CMAKE_SOURCE_DIR}/include/haql/schema/cli_serializer.h
 )
+add_library(haql_schema STATIC ${HAQL_SCHEMA_SOURCES} ${HAQL_SCHEMA_HEADERS})
+target_include_directories(haql_schema PUBLIC ${CMAKE_SOURCE_DIR}/include)
+target_compile_features(haql_schema PUBLIC cxx_std_20)
+target_link_libraries(haql_schema PUBLIC m)
 
+# haql_core depends on haql_schema for eclipse bridge (run.cpp)
 # This is PUBLIC so benchmarks transitively link schema and resolve symbols
+target_link_libraries(haql_core PUBLIC haql_schema)
 if(MSVC)
+  target_compile_options(haql_schema PRIVATE /W4 /WX)
 else()
+  target_compile_options(haql_schema PRIVATE -Wall -Wextra -Wpedantic -Werror)
   if(MINGW)
+    target_compile_options(haql_schema PRIVATE -Wno-type-limits -Wno-shadow)
   endif()
 endif()
 

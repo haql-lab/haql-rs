@@ -1,0 +1,14 @@
+-- Malformed / truncated file — should produce clear error not panic
+TITLE
+  'MALFORMED' /
+
+FIELD
+
+DIMENS
+  10 10 1 /
+DX
+  100*100 /
+-- Missing DY, DZ intentionally but truncated PERMX without slash
+PERMX
+  100*215
+-- no slash, no terminator, file ends abruptly

@@ -1,0 +1,66 @@
+-- File with unsupported keywords — parser should warn not crash
+
+TITLE
+  'UNSUPPORTED TEST' /
+
+FIELD
+
+DIMENS
+  5 5 1 /
+
+DX
+  25*100 /
+
+DY
+  25*100 /
+
+DZ
+  25*10 /
+
+PERMX
+  25*200 /
+
+PORO
+  25*0.2 /
+
+-- Unsupported keywords that should warn but not fail
+AQUCT
+  1 1000 100 1000 0.1 1e-5 3000 1 1 /
+ /
+
+EDIT
+
+MULTX
+  25*1.5 /
+
+PVTO
+  300 1.1 0.8 /
+ /
+SWOF
+  0.2 0 1 0 /
+  1 1 0 0 /
+ /
+
+EQUIL
+  1000 4000 1500 0 1000 0 1 0 0 /
+
+WELSPECS
+  'INJ' 'G1' 1 1 1000 'WATER' /
+  'PROD' 'G1' 5 5 1000 'OIL' /
+ /
+
+COMPDAT
+  'INJ' 1 1 1 1 'OPEN' 0 100 /
+  'PROD' 5 5 1 1 'OPEN' 0 100 /
+ /
+
+WCONINJE
+  'INJ' 'WATER' 'OPEN' 'RATE' 5000 /
+ /
+
+WCONPROD
+  'PROD' 'OPEN' 'ORAT' 10000 /
+ /
+
+TSTEP
+  10 /

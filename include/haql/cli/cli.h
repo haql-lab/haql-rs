@@ -57,6 +57,26 @@ struct ParsedArgs {
   bool verbose{false};
   bool emit_history{false};
 
+  std::string history_data;
+  double lambda_data{1.0};
+
+  // Eclipse import — standalone schema library (no PINN deps)
+  std::string from_eclipse;
+  // explicit-flag tracking for precedence: explicit flags override file
+  bool perm_set{false};
+  bool phi_set{false};
+  bool pi_set{false};
+  bool inj_set{false};
+  bool prod_set{false};
+  bool tmax_set{false};
+  bool x_inj_set{false};
+  bool y_inj_set{false};
+  bool x_prod_set{false};
+  bool y_prod_set{false};
+
+  // Validate flags
+  std::string with_data;
+
   // Predict flags
   double x{0.5};
   double y{0.5};

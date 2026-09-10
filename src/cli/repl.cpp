@@ -7,6 +7,7 @@
 
 #include "haql/cli/repl.h"
 
+#include "haql/cli/agent.h"
 #include "haql/cli/cli.h"
 #include "haql/cli/markdown.h"
 #include "haql/cli/predict.h"
@@ -1260,105 +1261,11 @@ struct ChatMsg {
   return 2;
 }
 
-// ── Agent tools: the AI runs sims itself via TOOL: {...} lines ──────────
-struct ToolCall {
-  std::string name;
-  std::string args;
-};
-
-[[maybe_unused]] std::optional<ToolCall> parse_tool_call(
-    const std::string& text) {
-  std::string::size_type pos = 0;
-  while (true) {
-    pos = text.find("TOOL:", pos);
-    if (pos == std::string::npos) {
-      return std::nullopt;
-    }
-    if (pos == 0 || text[pos - 1] == '\n') {
-      break;
-    }
-    pos += 5;
-  }
-  const std::string frag = text.substr(pos);
-  const std::optional<std::string> name = extract_json_string(frag, "name");
-  if (!name.has_value() || name->empty()) {
-    return std::nullopt;
-  }
-  const std::optional<std::string> args = extract_json_string(frag, "args");
-  return ToolCall{trim_ws(*name), args.has_value() ? *args : ""};
-}
-
-// Agent runs stay quick: clamp epochs/interior, force quiet output.
-[[maybe_unused]] void clamp_agent_tokens(std::vector<std::string>& toks,
-                                         bool& clamped) {
-  clamped = false;
-  bool quiet = false;
-  for (const std::string& tok : toks) {
-    if (tok == "-q" || tok == "--quiet") {
-      quiet = true;
-    }
-  }
-  if (!quiet) {
-    toks.emplace_back("-q");
-  }
-  for (std::size_t idx = 0; idx < toks.size(); ++idx) {
-    const bool is_epochs = (toks[idx] == "-e" || toks[idx] == "--epochs");
-    const bool is_interior =
-        (toks[idx] == "-n" || toks[idx] == "--interior" || toks[idx] == "--n");
-    if ((!is_epochs && !is_interior) || idx + 1 >= toks.size()) {
-      continue;
-    }
-    int val = 0;
-    try {
-      val = std::stoi(toks[idx + 1]);
-    } catch (...) {
-      continue;
-    }
-    const int cap = is_epochs ? 50 : 2000;
-    if (val > cap) {
-      toks[idx + 1] = std::to_string(cap);
-      clamped = true;
-    }
-  }
-}
-
-[[maybe_unused]] std::string run_agent_tool(const ToolCall& tc, int& rc) {
-  std::string sub;
-  if (tc.name == "run_sim") {
-    sub = "run";
-  } else if (tc.name == "predict") {
-    sub = "predict";
-  } else if (tc.name == "validate") {
-    sub = "validate";
-  } else {
-    rc = 2;
-    return "unknown tool '" + tc.name +
-           "'. Available: run_sim, predict, validate.";
-  }
-  std::vector<std::string> toks = tokenize(tc.args);
-  bool clamped = false;
-  clamp_agent_tokens(toks, clamped);
-  std::ostringstream cap;
-  std::streambuf* old_out = std::cout.rdbuf(cap.rdbuf());
-  std::streambuf* old_err = std::cerr.rdbuf(cap.rdbuf());
-  rc = run_subcommand(sub, toks);
-  std::cout.rdbuf(old_out);
-  std::cerr.rdbuf(old_err);
-  std::string flat;
-  flat.reserve(cap.str().size());
-  for (char ch : cap.str()) {
-    if (ch != '\r') {
-      flat += ch;
-    }
-  }
-  if (flat.size() > 6000) {
-    flat = flat.substr(flat.size() - 6000);
-  }
-  if (clamped) {
-    flat += "\n[note: agent runs are clamped to -e 50 / -n 2000]";
-  }
-  return flat;
-}
+// ── Dedicated simulation agent ──────────────────────────────────────────
+// The chat (orchestrator) never execs raw model text. It delegates to
+// haql::agent::SimAgent via TOOL: {...} lines; see include/haql/cli/agent.h.
+// Parsing, clamping, execution and TOOL-line stripping all live there so the
+// TUI and the line-mode fallback share one implementation.
 
 [[maybe_unused]] const char* kSlashHelp =
     "Commands:\n"
@@ -1535,6 +1442,27 @@ void handle_sse_line(const std::string& line, std::string& answer,
   if (payload == "[DONE]") {
     return;
   }
+  // Reasoning separation (Claude-style): thinking and answer are separate
+  // channels. Anthropic streams `thinking_delta` apart from `text_delta`;
+  // OpenAI/DeepSeek/Groq stream `reasoning_content`/`reasoning`/`thinking`
+  // apart from `content`/`text`. Render ONLY the answer channel. Thinking
+  // is discarded here (never appended, never shown, never saved) so a
+  // reasoning model like gpt-oss-120b or deepseek-reasoner cannot leak its
+  // chain-of-thought ("We need to respond politely…") into the reply.
+  // A turn carrying only reasoning therefore yields an empty answer, which
+  // the caller reports as a Parse error (pick a non-reasoning model).
+  if (payload.find("thinking_delta") != std::string::npos) {
+    return;
+  }
+  // Some gateways nest reasoning under delta.reasoning*; when the payload
+  // has no content/text delta at all but does carry a reasoning field,
+  // there is nothing to render — drop the line.
+  const bool has_answer_field =
+      payload.find("\"content\"") != std::string::npos ||
+      payload.find("\"text\"") != std::string::npos;
+  if (!has_answer_field) {
+    return;
+  }
   std::optional<std::string> delta;
   if (payload.find("text_delta") != std::string::npos) {
     delta = extract_json_string(payload, "text");
@@ -1542,19 +1470,6 @@ void handle_sse_line(const std::string& line, std::string& answer,
     delta = extract_json_string(payload, "content");
     if (!delta.has_value()) {
       delta = extract_json_string(payload, "text");
-    }
-    if (!delta.has_value()) {
-      // Reasoning models (e.g. gpt-oss via Groq) stream thinking in
-      // reasoning_content/reasoning/thinking deltas, sometimes with no
-      // content delta at all. Use them as a last resort so the turn is
-      // not lost when content never arrives.
-      delta = extract_json_string(payload, "reasoning_content");
-    }
-    if (!delta.has_value()) {
-      delta = extract_json_string(payload, "reasoning");
-    }
-    if (!delta.has_value()) {
-      delta = extract_json_string(payload, "thinking");
     }
   }
   if (delta.has_value() && !delta->empty()) {
@@ -3463,15 +3378,30 @@ class Tui {
         chat_history_.pop_back();  // drop the failed user turn
         break;
       }
-      const std::optional<ToolCall> tool = parse_tool_call(res.text);
+      const std::optional<agent::ToolCall> tool =
+          agent::parse_tool_call(res.text);
       if (!tool.has_value() || round == 2) {
-        chat_history_.push_back(ChatMsg{"assistant", res.text});
+        // Final turn: hide any raw TOOL JSON so the transcript never shows
+        // the wire protocol (the agent receipt is the visible UI).
+        if (tool.has_value()) {
+          transcript_[live_idx].text =
+              agent::strip_tool_line(transcript_[live_idx].text);
+          chat_history_.push_back(
+              ChatMsg{"assistant", agent::strip_tool_line(res.text)});
+        } else {
+          chat_history_.push_back(ChatMsg{"assistant", res.text});
+        }
         break;
       }
+      // Tool turn: strip the raw TOOL line from the visible transcript and
+      // show a friendly receipt instead (Claude Code-style tool block).
+      // History keeps the full text so the model sees its own call.
+      transcript_[live_idx].text =
+          agent::strip_tool_line(transcript_[live_idx].text);
       push('s', "⚙ " + tool->name + " `" + tool->args + "` — running…");
       render();
       int tool_code = 0;
-      const std::string tool_out = run_agent_tool(*tool, tool_code);
+      const std::string tool_out = agent::run_agent_tool(*tool, tool_code);
       chat_history_.push_back(ChatMsg{"assistant", res.text});
       chat_history_.push_back(
           ChatMsg{"user", "[tool " + tool->name + " exit " +
@@ -3966,8 +3896,14 @@ void fallback_repl() {
           failed_turn = true;
           break;
         }
-        const std::optional<ToolCall> tool = parse_tool_call(res.text);
+        const std::optional<agent::ToolCall> tool =
+            agent::parse_tool_call(res.text);
         if (!tool.has_value() || round == 2) {
+          if (tool.has_value()) {
+            // Final round carried an unexecuted TOOL line (round cap):
+            // don't save raw JSON as the reply.
+            full = agent::strip_tool_line(full);
+          }
           break;
         }
         if (color) {
@@ -3978,7 +3914,7 @@ void fallback_repl() {
                     << std::flush;
         }
         int tool_code = 0;
-        const std::string tool_out = run_agent_tool(*tool, tool_code);
+        const std::string tool_out = agent::run_agent_tool(*tool, tool_code);
         std::cout << " exit " << tool_code << "\n" << std::flush;
         history.push_back(ChatMsg{"assistant", full});
         full.clear();

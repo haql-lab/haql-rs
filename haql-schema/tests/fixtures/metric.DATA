@@ -1,0 +1,74 @@
+-- Metric units version of minimal test
+-- Same reservoir but in METRIC (m, bar, sm3/day)
+-- After parsing, should normalize to FIELD and match minimal.DATA values
+
+TITLE
+  'METRIC TEST' /
+
+START
+  15 JUN 2021 /
+
+METRIC
+
+DIMENS
+  10 10 1 /
+
+DX
+  100*30.48 /
+
+DY
+  100*30.48 /
+
+DZ
+  100*3.048 /
+
+PERMX
+  100*215 /
+
+PERMY
+  100*215 /
+
+PERMZ
+  100*21.5 /
+
+PORO
+  100*0.242 /
+
+PVTO
+  20.6843 1.100 0.80 /
+  275.79 1.200 0.70 /
+ /
+
+PVDG
+  20.6843 0.0015 0.015 /
+  275.79 0.0012 0.016 /
+ /
+
+SWOF
+  0.2 0.0 1.0 0.0 /
+  1.0 1.0 0.0 0.0 /
+ /
+
+EQUIL
+  304.8 275.79 457.2 0 304.8 0 1 0 0 /
+
+WELSPECS
+  'INJ' 'G1' 1 1 304.8 'WATER' /
+  'PROD' 'G1' 10 10 304.8 'OIL' /
+ /
+
+COMPDAT
+  'INJ' 1 1 1 1 'OPEN' 0 100 /
+  'PROD' 10 10 1 1 'OPEN' 0 100 /
+ /
+
+WCONINJE
+  'INJ' 'WATER' 'OPEN' 'RATE' 1590.0 /
+ /
+
+WCONPROD
+  'PROD' 'OPEN' 'ORAT' 3180.0 0 0 0 0 68.948 /
+ /
+
+TSTEP
+  10 20 30 /

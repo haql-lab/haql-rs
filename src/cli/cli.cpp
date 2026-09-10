@@ -174,6 +174,20 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       double v=args.lambda_well;
       if(!parse_double_checked(argv[++i], v, 0, 1e6, "--lambda-well")) { args.parse_error=true; args.help=true; return args; }
       args.lambda_well=v;
+    } else if (match(a, "--lambda-data") && i + 1 < argc) {
+      double v=args.lambda_data;
+      if(!parse_double_checked(argv[++i], v, 0, 1e6, "--lambda-data")) { args.parse_error=true; args.help=true; return args; }
+      args.lambda_data=v;
+    } else if (match(a, "--history-data") && i + 1 < argc) {
+      const char* val = argv[++i];
+      std::string s(val);
+      if(!validate_path(s, true, "--history-data")) { args.parse_error=true; args.help=true; return args; }
+      args.history_data=s;
+    } else if (match(a, "--with-data") && i + 1 < argc) {
+      const char* val = argv[++i];
+      std::string s(val);
+      if(!validate_path(s, true, "--with-data")) { args.parse_error=true; args.help=true; return args; }
+      args.with_data=s;
     } else if (match(a, "--weight-well") && i + 1 < argc) {
       double v=args.weight_well;
       if(!parse_double_checked(argv[++i], v, 0, 1e6, "--weight-well")) { args.parse_error=true; args.help=true; return args; }
@@ -198,6 +212,7 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       double v=args.t_max;
       if(!parse_double_checked(argv[++i], v, 0.1, 1e6, "--t-max")) { args.parse_error=true; args.help=true; return args; }
       args.t_max=v;
+      args.tmax_set=true;
     } else if (match(a, "--well-pde") && i + 1 < argc) {
       int v=args.well_pde;
       if(!parse_int_checked(argv[++i], v, 0, 10000, "--well-pde")) { args.parse_error=true; args.help=true; return args; }
@@ -222,22 +237,27 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       double v=args.injector_rate;
       if(!parse_double_checked(argv[++i], v, 0, 1e7, "--inj")) { args.parse_error=true; args.help=true; return args; }
       args.injector_rate=v;
+      args.inj_set=true;
     } else if ((match(a, "--producer-rate") || match(a, "--prod")) && i + 1 < argc) {
       double v=args.producer_rate;
       if(!parse_double_checked(argv[++i], v, 0, 1e7, "--prod")) { args.parse_error=true; args.help=true; return args; }
       args.producer_rate=v;
+      args.prod_set=true;
     } else if ((match(a, "--porosity") || match(a, "--phi")) && i + 1 < argc) {
       double v=args.porosity;
       if(!parse_double_checked(argv[++i], v, 0.01, 1.0, "--phi")) { args.parse_error=true; args.help=true; return args; }
       args.porosity=v;
+      args.phi_set=true;
     } else if ((match(a, "--permeability") || match(a, "--perm") || match(a, "-k")) && i + 1 < argc) {
       double v=args.permeability;
       if(!parse_double_checked(argv[++i], v, 0.1, 1e6, "--perm")) { args.parse_error=true; args.help=true; return args; }
       args.permeability=v;
+      args.perm_set=true;
     } else if ((match(a, "--p-init") || match(a, "--pi")) && i + 1 < argc) {
       double v=args.p_init;
       if(!parse_double_checked(argv[++i], v, 100, 20000, "--pi")) { args.parse_error=true; args.help=true; return args; }
       args.p_init=v;
+      args.pi_set=true;
     } else if (match(a, "--pvt") && i + 1 < argc) {
       std::string v = argv[++i];
       if(v!="spe1" && v!="punq"){ std::cerr<<"--pvt must be spe1 or punq\n"; args.parse_error=true; args.help=true; return args; }
@@ -246,18 +266,22 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       double v=args.x_inj;
       if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--x-inj")) { args.parse_error=true; args.help=true; return args; }
       args.x_inj=v;
+      args.x_inj_set=true;
     } else if (match(a, "--y-inj") && i + 1 < argc) {
       double v=args.y_inj;
       if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--y-inj")) { args.parse_error=true; args.help=true; return args; }
       args.y_inj=v;
+      args.y_inj_set=true;
     } else if (match(a, "--x-prod") && i + 1 < argc) {
       double v=args.x_prod;
       if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--x-prod")) { args.parse_error=true; args.help=true; return args; }
       args.x_prod=v;
+      args.x_prod_set=true;
     } else if (match(a, "--y-prod") && i + 1 < argc) {
       double v=args.y_prod;
       if(!parse_double_checked(argv[++i], v, 0.0, 1.0, "--y-prod")) { args.parse_error=true; args.help=true; return args; }
       args.y_prod=v;
+      args.y_prod_set=true;
     } else if (match(a, "--disable-idw") || match(a, "--no-idw")) {
       args.disable_idw = true;
     } else if (match(a, "--target-inj") && i + 1 < argc) {
@@ -317,6 +341,11 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       std::string s(val);
       if(!validate_path(s, false, "--history-out")) { args.parse_error=true; args.help=true; return args; }
       args.history_out = s;
+    } else if (match(a, "--from-eclipse") && i + 1 < argc) {
+      const char* val = argv[++i];
+      std::string s(val);
+      if(!validate_path(s, true, "--from-eclipse")) { args.parse_error=true; args.help=true; return args; }
+      args.from_eclipse = s;
     } else if (match(a, "--json")) {
       args.json = true;
       args.emit_history = true;
@@ -392,6 +421,8 @@ void print_usage(const char* prog, Command cmd) {
             << "  --lambda-bc <v>    BC loss weight (default: 2.0)\n"
             << "  --lambda-ic <v>    IC loss weight (default: 5.0)\n"
             << "  --lambda-well <v>  Peaceman well-equation weight (default: 0.5)\n"
+            << "  --lambda-data <v>   Data-fit loss weight (default: 1.0)\n"
+            << "  --history-data <file>   History CSV (well_id,t,x,y,rate_oil,rate_gas,bhp_psi)\n"
             << "  --weight-well <v>  Well-region loss weighting (default: 50)\n"
             << "  --boundary <n>     Boundary collocation points (default: 200)\n"
             << "  --initial <n>      Initial collocation points (default: 100)\n"
@@ -399,6 +430,7 @@ void print_usage(const char* prog, Command cmd) {
             << "  --eval-time <val>  Evaluation time in days (default: 100.0)\n"
               << "  --pvt <spe1|punq>   PVT table (default: spe1, punq = PUNQ-S3)\n"
               << "  --perm-map <csv>    Permeability map CSV (51×51 or any grid, bilinear)\n"
+              << "  --from-eclipse <file> ECLIPSE .DATA file (FIELD/METRIC auto-detected; explicit flags override file)\n"
               << "  --x-inj <v>         Injector x (default: 0.05)\n"
               << "  --y-inj <v>         Injector y (default: 0.05)\n"
               << "  --x-prod <v>        Producer x (default: 0.95)\n"
@@ -422,9 +454,10 @@ void print_usage(const char* prog, Command cmd) {
             << "  --t <val>  Time in days (default: 100.0)\n"
             << "  --dim      Output dimensional pressure (psi)\n\n"
              << "Validate options:\n"
-             << "  --epochs <n>      Training epochs (default: 200)\n"
-             << "  --lr <val>        Learning rate (default: 0.001)\n"
-             << "  --tolerance <v>   Pressure tolerance in psi (default: 100.0)\n\n"
+              << "  --epochs <n>      Training epochs (default: 200)\n"
+              << "  --lr <val>        Learning rate (default: 0.001)\n"
+              << "  --tolerance <v>   Pressure tolerance in psi (default: 100.0)\n"
+              << "  --with-data <csv>   Also evaluate data-fit loss on CSV (warn if physics degrades)\n\n"
              << "Status: no options required.\n\n"
              << "Global flags:\n"
              << "  --help     Show this message\n";

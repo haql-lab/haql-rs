@@ -1,7 +1,9 @@
 #include "haql/cli/run.h"
 #include "haql/cli/terminal.h"
+#include "haql/cli/eclipse_bridge.h"
 #include "haql/core/types.h"
 #include "haql/io/csv.h"
+#include "haql/io/history_data.h"
 #include "haql/pinn/pinn2p.h"
 #include "haql/pinn/twophase.h"
 #include <chrono>
@@ -19,9 +21,62 @@
 
 namespace haql {
 
-int cmd_run(const ParsedArgs& args) {
+int cmd_run(const ParsedArgs& args_in) {
+  // Make mutable copy to allow --from-eclipse to fill defaults
+  ParsedArgs args = args_in;
   Terminal term(args.quiet);
   term.reset_timer();
+
+  // ── Eclipse import (haql-schema, isolated via bridge) ────────────
+  // Precedence: explicit flags override file values.
+  if (!args.from_eclipse.empty()) {
+    // Save which flags were explicitly set before applying file values
+    ParsedArgs before = args;
+    EclipseImportResult er = apply_eclipse_file(args);
+    if (!er.ok) {
+      std::cerr << "[haql] --from-eclipse: parse error: " << er.error << "\n";
+      std::cerr << "[haql] file is malformed or truncated — not falling back to defaults.\n";
+      return 1;
+    }
+    if (!er.parser_warnings.empty()) {
+      std::cout << "[eclipse] warnings (" << er.parser_warnings.size() << "):\n";
+      for (auto &w : er.parser_warnings) std::cout << "  - " << w << "\n";
+    }
+    if (!er.unmapped.empty() || !er.serializer_warnings.empty()) {
+      if (!er.unmapped.empty()) {
+        std::cout << "[eclipse] unmapped — the following in '" << args.from_eclipse
+                  << "' could not be represented as haql-rs flags and will be ignored for this run:\n";
+        for (auto &u : er.unmapped) std::cout << "  * " << u << "\n";
+        std::cout << "  -> run will proceed as a simplified approximation. Override with explicit flags if needed.\n";
+      }
+      if (!er.serializer_warnings.empty()) {
+        std::cout << "[eclipse] serializer warnings:\n";
+        for (auto &w : er.serializer_warnings) std::cout << "  - " << w << "\n";
+      }
+    }
+    // Print resolved parameters BEFORE training (transparency)
+    std::cout << "[eclipse] resolved parameters from '" << args.from_eclipse << "' (explicit flags override file):\n";
+    auto perm_src = before.perm_set ? "flag" : (args.perm_set ? "file" : "default");
+    auto phi_src = before.phi_set ? "flag" : (args.phi_set ? "file" : "default");
+    auto pi_src = before.pi_set ? "flag" : (args.pi_set ? "file" : "default");
+    auto inj_src = before.inj_set ? "flag" : (args.inj_set ? "file" : "default");
+    auto prod_src = before.prod_set ? "flag" : (args.prod_set ? "file" : "default");
+    auto tmax_src = before.tmax_set ? "flag" : (args.tmax_set ? "file" : "default");
+    auto xinj_src = before.x_inj_set ? "flag" : (args.x_inj_set ? "file" : "default");
+    auto yinj_src = before.y_inj_set ? "flag" : (args.y_inj_set ? "file" : "default");
+    auto xprod_src = before.x_prod_set ? "flag" : (args.x_prod_set ? "file" : "default");
+    auto yprod_src = before.y_prod_set ? "flag" : (args.y_prod_set ? "file" : "default");
+    std::cout << "  --perm " << (args.permeability>0?args.permeability:215.0) << " (" << perm_src << ")\n";
+    std::cout << "  --phi " << (args.porosity>0?args.porosity:0.242) << " (" << phi_src << ")\n";
+    std::cout << "  --pi " << (args.p_init>0?args.p_init:4800.0) << " (" << pi_src << ")\n";
+    std::cout << "  --inj " << (args.injector_rate>=0?args.injector_rate:10000.0) << " (" << inj_src << ")\n";
+    std::cout << "  --prod " << (args.producer_rate>=0?args.producer_rate:20000.0) << " (" << prod_src << ")\n";
+    std::cout << "  --x-inj " << args.x_inj << " (" << xinj_src << ") --y-inj " << args.y_inj << " (" << yinj_src << ")\n";
+    std::cout << "  --x-prod " << args.x_prod << " (" << xprod_src << ") --y-prod " << args.y_prod << " (" << yprod_src << ")\n";
+    std::cout << "  --tmax " << args.t_max << " (" << tmax_src << ")\n";
+    if (!er.title.empty()) std::cout << "  title: " << er.title << "\n";
+    std::cout << "  units: " << er.units_str << " (normalized to FIELD)\n";
+  }
 
   // ── Banner ──────────────────────────────────────────────────────────
   term.banner();
@@ -116,14 +171,31 @@ int cmd_run(const ParsedArgs& args) {
     }
   }
   if (args.cosine_decay) solver.set_cosine_decay(0.01);
+  // ── History data (supervised) ─────────────────────────────────────
+  if (!args.history_data.empty()) {
+    try {
+      auto obs = parse_history_data(args.history_data, args.t_max);
+      solver.set_history_data(std::move(obs));
+      solver.set_lambda_data(args.lambda_data);
+      if (!args.quiet) {
+        std::cout << "[history] loaded " << solver.history_data().size() << " observations from " << args.history_data
+                  << " (lambda_data=" << args.lambda_data << ")\n";
+      }
+    } catch (const std::exception& e) {
+      std::cerr << "[history-data] " << e.what() << "\n";
+      return 1;
+    }
+  } else {
+    solver.set_lambda_data(args.lambda_data);
+  }
   term.phase_done();
 
   // ── Train ───────────────────────────────────────────────────────────
   term.phase_start("Training PINN");
   Index ne = static_cast<Index>(args.epochs);
 
-  struct LossRec { Real oil{}, gas{}, bc{}, ic{}, bounds{}, well{}, mass{}, anchor{}, total{}; };
-  struct WeightRec { Real w_o{}, w_g{}, w_bc{}, w_ic{}, w_bounds{}, w_well{}, w_mass{}, w_anchor{}; };
+  struct LossRec { Real oil{}, gas{}, bc{}, ic{}, bounds{}, well{}, mass{}, anchor{}, data{}, total{}; };
+  struct WeightRec { Real w_o{}, w_g{}, w_bc{}, w_ic{}, w_bounds{}, w_well{}, w_mass{}, w_anchor{}, w_data{}; };
   LossRec last{};
   WeightRec last_w{};
   std::vector<LossRec> history;
@@ -135,8 +207,8 @@ int cmd_run(const ParsedArgs& args) {
   double train_start = term.elapsed_ms();
 
   solver.set_epoch_callback(
-    [&](int ep, Real lo, Real lg, Real lbc, Real lic, Real lbnd, Real well, Real mass, Real anchor, Real tot) {
-      last = {lo, lg, lbc, lic, lbnd, well, mass, anchor, tot};
+    [&](int ep, Real lo, Real lg, Real lbc, Real lic, Real lbnd, Real well, Real mass, Real anchor, Real data, Real tot) {
+      last = {lo, lg, lbc, lic, lbnd, well, mass, anchor, data, tot};
       history.push_back(last);
       term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot),
                     static_cast<double>(lg));
@@ -163,9 +235,9 @@ int cmd_run(const ParsedArgs& args) {
       }
     });
   solver.set_weight_callback(
-    [&](int ep, Real w_o, Real w_g, Real w_bc, Real w_ic, Real w_bounds, Real w_well, Real w_mass, Real w_anchor) {
+    [&](int ep, Real w_o, Real w_g, Real w_bc, Real w_ic, Real w_bounds, Real w_well, Real w_mass, Real w_anchor, Real w_data) {
       (void)ep;
-      last_w = {w_o, w_g, w_bc, w_ic, w_bounds, w_well, w_mass, w_anchor};
+      last_w = {w_o, w_g, w_bc, w_ic, w_bounds, w_well, w_mass, w_anchor, w_data};
       whistory.push_back(last_w);
     });
 
@@ -216,6 +288,7 @@ int cmd_run(const ParsedArgs& args) {
               << ",\"well\":" << static_cast<double>(history[i].well)
               << ",\"mass\":" << static_cast<double>(history[i].mass)
               << ",\"anchor\":" << static_cast<double>(history[i].anchor)
+              << ",\"data\":" << static_cast<double>(history[i].data)
               << ",\"total\":" << static_cast<double>(history[i].total) << "}";
     }
     hist_os << "]";
@@ -233,7 +306,8 @@ int cmd_run(const ParsedArgs& args) {
            << ",\"w_bounds\":" << static_cast<double>(whistory[i].w_bounds)
            << ",\"w_well\":" << static_cast<double>(whistory[i].w_well)
            << ",\"w_mass\":" << static_cast<double>(whistory[i].w_mass)
-           << ",\"w_anchor\":" << static_cast<double>(whistory[i].w_anchor) << "}";
+           << ",\"w_anchor\":" << static_cast<double>(whistory[i].w_anchor)
+           << ",\"w_data\":" << static_cast<double>(whistory[i].w_data) << "}";
     }
     w_os << "]";
     std::string weights_json = w_os.str();

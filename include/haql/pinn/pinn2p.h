@@ -4,6 +4,7 @@
 #include "haql/nn/layer.h"
 #include "haql/nn/loss.h"
 #include "haql/optim/adam.h"
+#include "haql/io/history_data.h"
 #include "haql/pinn/collocation.h"
 #include "haql/pinn/twophase.h"
 #include <functional>
@@ -109,6 +110,17 @@ public:
     lambda_mass_conservation_ = lambda;
   }
 
+  /// Set history data for supervised data-fitting loss.
+  void set_history_data(const std::vector<HistoryObservation>& data) noexcept {
+    history_data_ = data;
+  }
+  void set_history_data(std::vector<HistoryObservation>&& data) noexcept {
+    history_data_ = std::move(data);
+  }
+  void set_lambda_data(Real v) noexcept { lambda_data_ = v; }
+  Real lambda_data() const noexcept { return lambda_data_; }
+  const std::vector<HistoryObservation>& history_data() const noexcept { return history_data_; }
+
   /// Set well target values for IDW constraints.
   /// @param p_inj_psi  Injector well-block pressure (psi)
   /// @param p_prod_psi Producer well-block pressure (psi)
@@ -122,20 +134,34 @@ public:
     sg_prod_target_ = sg_prod;
   }
 
-  // Extended callback includes well/mass/anchor breakdown for spike diagnosis.
-  // Signature: (epoch, oil, gas, bc, ic, bounds, well, mass, anchor, total)
-  using EpochCallback = std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real, Real)>;
+  // Extended callback includes well/mass/anchor/data breakdown for spike diagnosis.
+  // Signature: (epoch, oil, gas, bc, ic, bounds, well, mass, anchor, data, total)
+  using EpochCallback = std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real, Real, Real)>;
   void set_epoch_callback(EpochCallback cb) noexcept { epoch_cb_ = std::move(cb); }
+  // Backward compat: 10-arg callback (without data)
+  void set_epoch_callback(std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real, Real)> cb) noexcept {
+    epoch_cb_ = [cb](int ep, Real o, Real g, Real bc, Real ic, Real bnd, Real well, Real mass, Real anchor, Real data, Real tot){
+      (void)data;
+      cb(ep,o,g,bc,ic,bnd,well,mass,anchor,tot);
+    };
+  }
   // Backward compat: 6-arg callback (oil,gas,bc,ic,bounds,total)
   void set_epoch_callback(std::function<void(int, Real, Real, Real, Real, Real, Real)> cb) noexcept {
-    epoch_cb_ = [cb](int ep, Real o, Real g, Real bc, Real ic, Real bnd, Real well, Real mass, Real anchor, Real tot){
-      (void)well; (void)mass; (void)anchor;
+    epoch_cb_ = [cb](int ep, Real o, Real g, Real bc, Real ic, Real bnd, Real well, Real mass, Real anchor, Real data, Real tot){
+      (void)well; (void)mass; (void)anchor; (void)data;
       cb(ep,o,g,bc,ic,bnd,tot);
     };
   }
-  // Weight callback: effective per-term weights (w_o,w_g,w_bc,w_ic,w_bounds,w_well,w_mass,w_anchor) per epoch
-  using WeightCallback = std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real)>;
+  // Weight callback: effective per-term weights (w_o,w_g,w_bc,w_ic,w_bounds,w_well,w_mass,w_anchor,w_data) per epoch
+  using WeightCallback = std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real, Real)>;
   void set_weight_callback(WeightCallback cb) noexcept { weight_cb_ = std::move(cb); }
+  // Backward compat: 8-arg callback
+  void set_weight_callback(std::function<void(int, Real, Real, Real, Real, Real, Real, Real, Real)> cb) noexcept {
+    weight_cb_ = [cb](int ep, Real w_o, Real w_g, Real w_bc, Real w_ic, Real w_bounds, Real w_well, Real w_mass, Real w_anchor, Real w_data){
+      (void)w_data;
+      cb(ep,w_o,w_g,w_bc,w_ic,w_bounds,w_well,w_mass,w_anchor);
+    };
+  }
 
   void set_lr_decay(Real decay_rate, Index decay_steps) noexcept {
     lr_decay_rate_ = decay_rate;
@@ -190,6 +216,9 @@ private:
   Real p_prod_target_{3840.0};
   Real sg_inj_target_{0.0};
   Real sg_prod_target_{0.086};
+
+  std::vector<HistoryObservation> history_data_;
+  Real lambda_data_{1.0};
 
   EpochCallback epoch_cb_;
   WeightCallback weight_cb_;
