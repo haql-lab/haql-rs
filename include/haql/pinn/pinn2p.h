@@ -103,6 +103,10 @@ public:
   void set_idw_enabled(bool en) noexcept { use_idw_constraint_ = en; }
   void set_hard_ic(bool en) noexcept { use_hard_ic_ = en; }
 
+  /// Toggle per-epoch ledger lines (weights/gradnorms) to stderr.
+  /// Default off — the dashboard is the primary training output.
+  void set_emit_ledger(bool en) noexcept { emit_ledger_ = en; }
+
   /// Enable global mass conservation constraint.
   /// Adds a loss term: (V_initial - V_current + cumulative_production)²
   /// enforcing integral mass balance over the entire domain.
@@ -209,6 +213,7 @@ private:
 
   bool use_idw_constraint_{false};
   bool use_hard_ic_{false};
+  bool emit_ledger_{false};
   Real lambda_mass_conservation_{0.0};
 
   /// Well target values (dimensional psi for pressure, fraction for Sg).

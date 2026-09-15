@@ -498,7 +498,6 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     // clamp well PDE points to interior budget (fast fix for -n 100 crash)
     if (n_well_pde_total > n_interior) {
       n_well_pde_total = (n_interior >= 2) ? (n_interior / 2) * 2 : 0;
-      if (n_well_pde_total < 0) n_well_pde_total = 0;
     }
     Index n_sample = n_interior - n_well_pde_total;
     if (n_sample < 1) n_sample = 1;
@@ -1338,7 +1337,7 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     // ── Log effective per-term adaptive weights (EMA) every epoch ───────
     // w_mass and w_anchor are fixed (not EMA), others are lambda * (1/ema)
     if (weight_cb_) weight_cb_(static_cast<int>(epoch), w_o, w_g, w_bc, w_ic, w_bounds, w_well, lambda_mass_conservation_, lambda_anchor, w_data);
-    {
+    if (emit_ledger_) {
       std::cerr << "__HAQL_WEIGHTS__ {\"epoch\":" << epoch
                 << ",\"w_o\":" << w_o << ",\"w_g\":" << w_g << ",\"w_bc\":" << w_bc
                 << ",\"w_ic\":" << w_ic << ",\"w_bounds\":" << w_bounds << ",\"w_well\":" << w_well
@@ -1348,22 +1347,22 @@ Index n_rar = static_cast<Index>(rar_points_.size());
                 << ",\"ema_ic\":" << ema_ic << ",\"ema_data\":" << ema_data << ",\"ema_bounds\":" << ema_bounds
                 << ",\"loss_o\":" << loss_o << ",\"loss_g\":" << loss_g
                 << ",\"loss_bc\":" << loss_bc << ",\"loss_ic\":" << loss_ic << ",\"loss_data\":" << loss_data << ",\"total\":" << total_loss << "}\n";
-    }
-    // ── Log per-term gradient norms for first 5 epochs (diagnose detached oil/gas) ─
-    if (epoch < 5) {
-      auto gnorm = [&](Real g2){ return std::sqrt(g2 + 1e-30); };
-      std::cerr << "__HAQL_GRADNORM__ {\"epoch\":" << epoch
-                << ",\"gnorm_o\":" << gnorm(gnorm_o)
-                << ",\"gnorm_g\":" << gnorm(gnorm_g)
-                << ",\"gnorm_bc\":" << gnorm(gnorm_bc)
-                << ",\"gnorm_ic\":" << gnorm(gnorm_ic)
-                << ",\"gnorm_bounds\":" << gnorm(gnorm_bounds)
-                << ",\"gnorm_well\":" << gnorm(gnorm_well)
-                << ",\"gnorm_mass\":" << gnorm(gnorm_mass)
-                << ",\"gnorm_anchor\":" << gnorm(gnorm_anchor)
-                << ",\"gnorm_data\":" << gnorm(gnorm_data)
-                << ",\"gnorm_total\":" << gnorm(gnorm_o+gnorm_g+gnorm_bc+gnorm_ic+gnorm_bounds+gnorm_well+gnorm_mass+gnorm_anchor+gnorm_data)
-                << "}\n";
+      // ── Log per-term gradient norms for first 5 epochs (diagnose detached oil/gas) ─
+      if (epoch < 5) {
+        auto gnorm = [&](Real g2){ return std::sqrt(g2 + 1e-30); };
+        std::cerr << "__HAQL_GRADNORM__ {\"epoch\":" << epoch
+                  << ",\"gnorm_o\":" << gnorm(gnorm_o)
+                  << ",\"gnorm_g\":" << gnorm(gnorm_g)
+                  << ",\"gnorm_bc\":" << gnorm(gnorm_bc)
+                  << ",\"gnorm_ic\":" << gnorm(gnorm_ic)
+                  << ",\"gnorm_bounds\":" << gnorm(gnorm_bounds)
+                  << ",\"gnorm_well\":" << gnorm(gnorm_well)
+                  << ",\"gnorm_mass\":" << gnorm(gnorm_mass)
+                  << ",\"gnorm_anchor\":" << gnorm(gnorm_anchor)
+                  << ",\"gnorm_data\":" << gnorm(gnorm_data)
+                  << ",\"gnorm_total\":" << gnorm(gnorm_o+gnorm_g+gnorm_bc+gnorm_ic+gnorm_bounds+gnorm_well+gnorm_mass+gnorm_anchor+gnorm_data)
+                  << "}\n";
+      }
     }
 
     // ── RAR: add high-residual points ────────────────────────────────
@@ -1504,7 +1503,10 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     model_->sync_weights();
     if (nthreads > 1)
       for (auto& wk : workers) wk->sync_raw_from(*model_);
-    if (verbose >= 0) {
+    // NOTE: `verbose` is Index (unsigned), so any `>= 0` gate is dead.
+    // This summary always prints (behavior preserved); per-epoch lines
+    // above remain gated on `verbose > 0`.
+    {
       std::cout << "[best] checkpoint epoch " << chosen_epoch << " fixed_physical=" << chosen_total
                 << " (weighted best ep " << best_epoch << " total=" << best_total
                 << " final ep " << (n_epochs-1) << " total=" << last_total << ")\n";
@@ -1514,7 +1516,7 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     model_->sync_weights();
     if (nthreads > 1)
       for (auto& wk : workers) wk->sync_raw_from(*model_);
-    if (verbose >= 0) {
+    {
       std::cout << "[best] checkpoint epoch " << best_epoch << " total=" << best_total << " (final epoch " << (n_epochs-1) << " total=" << last_total << ")\n";
     }
   }
@@ -1573,7 +1575,7 @@ std::pair<Real, Real> TwoPhasePINNSolver::constrain_s(
 std::pair<Real, Real> TwoPhasePINNSolver::hard_ic_adjust(Real p_raw, Real s_raw, Real t, Real& dp, Real& ds) const {
   if (!use_hard_ic_) { dp = 1.0; ds = 1.0; return {p_raw, s_raw}; }
   Real tn = t / (t_max_ > 0 ? t_max_ : 150.0);
-  if (tn < 0) tn = 0; if (tn > 1) tn = 1;
+  if (tn < 0) { tn = 0; } if (tn > 1) { tn = 1; }
   Real tp = std::tanh(p_raw);
   Real ts = std::tanh(s_raw);
   dp = tn * 0.2 * (1 - tp*tp);

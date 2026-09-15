@@ -35,7 +35,7 @@ int cmd_predict(const ParsedArgs& args) {
   Index ne = static_cast<Index>(args.epochs);
   solver.set_epoch_callback(
     [&](int ep, Real, Real, Real, Real, Real, Real tot) {
-      term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot), 0.0);
+      term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot), 0.0, 0.0, 0.0, 0.0);
     });
 
   std::cout << "\n";

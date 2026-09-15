@@ -118,6 +118,66 @@ static std::string progress_bar(int filled, int total_w, bool done) {
   return out;
 }
 
+static bool stdout_is_tty() {
+#ifdef _WIN32
+  return _isatty(_fileno(stdout)) != 0;
+#else
+  return isatty(STDOUT_FILENO) != 0;
+#endif
+}
+
+// Sparkline: maps a loss window (lo→hi) onto unicode half-block levels.
+static std::string sparkline(const std::deque<double>& vals, std::size_t width) {
+  static const char* levels[] = {"▁","▂","▃","▄","▅","▆","▇","█"};
+  if (vals.empty()) return std::string(width, ' ');
+  if (width < 2) width = 2;
+  double lo = *std::min_element(vals.begin(), vals.end());
+  double hi = *std::max_element(vals.begin(), vals.end());
+  double rng = hi - lo;
+  std::string out;
+  out.reserve(width * 4);
+  std::size_t n = vals.size();
+  for (std::size_t i = 0; i < width; ++i) {
+    std::size_t idx = (n > 1) ? (i * (n - 1)) / (width - 1) : 0;
+    double v = vals[idx];
+    int lvl = 0;
+    if (rng > 1e-30) {
+      double f = (v - lo) / rng * 7.0;
+      lvl = static_cast<int>(f + 0.5);
+      if (lvl < 0) lvl = 0;
+      if (lvl > 7) lvl = 7;
+    }
+    out += levels[lvl];
+  }
+  return out;
+}
+
+// A row segment: optional color applied around text; visible width = text.size().
+struct Seg { const char* color; std::string text; };
+static std::string compose_row(int inner, const std::vector<Seg>& segs) {
+  std::string out;
+  std::size_t vis = 0;
+  for (const auto& s : segs) {
+    if (s.color) out += s.color;
+    out += s.text;
+    if (s.color) out += RESET;
+    vis += s.text.size();
+  }
+  if (vis < static_cast<std::size_t>(inner)) {
+    long pad = static_cast<long>(inner) - static_cast<long>(vis);
+    if (pad > 0) out += std::string(static_cast<std::size_t>(pad), ' ');
+  }
+  return out;
+}
+
+// Repeat a (possibly multi-byte UTF-8) char literal.
+static std::string repeat(const char* s, std::size_t n) {
+  std::string out;
+  out.reserve(n * 4);
+  for (std::size_t i = 0; i < n; ++i) out += s;
+  return out;
+}
+
 // ── Banner ─────────────────────────────────────────────────────────────────
 void Terminal::banner() {
   if (quiet_) return;
@@ -261,59 +321,228 @@ void Terminal::phase_done() {
 }
 
 // ── Progress bar ──────────────────────────────────────────────────────────
-void Terminal::progress(int current, int total, double total_loss, double) {
+void Terminal::progress(int current, int total, double total_loss, double gas_loss,
+                        double well_loss, double mass_loss, double center_sg) {
   if (quiet_) return;
 
-  int w = width();
-  int bar_w = w - 50;
-  if (bar_w < 10) bar_w = 10;
-  if (bar_w > 60) bar_w = 60;
+  const bool done = current >= total;
 
-  double frac = static_cast<double>(current) / static_cast<double>(total);
-  int filled = static_cast<int>(std::round(frac * static_cast<double>(bar_w)));
-  if (filled < 0) filled = 0;
-  if (filled > bar_w) filled = bar_w;
+  // ── Convergence tracking (best loss / best epoch / improvement) ────────
+  if (current == 1) {
+    first_loss_ = total_loss;
+    best_loss_ = total_loss;
+    best_epoch_ = 1;
+    loss_window_.clear();
+    gas_window_.clear();
+  } else if (total_loss <= best_loss_) {
+    best_loss_ = total_loss;
+    best_epoch_ = current;
+  }
+  loss_window_.push_back(total_loss);
+  gas_window_.push_back(gas_loss);
+  while (loss_window_.size() > 64) loss_window_.pop_front();
+  while (gas_window_.size() > 64) gas_window_.pop_front();
 
-  bool done = (current >= total);
-
-  // Loss trend
-  std::string trend;
-  if (current > 1 && total_loss < last_loss_ * 0.95) trend = std::string(GREEN) + " \xe2\x86\x93" + RESET;
-  else if (current > 1 && total_loss > last_loss_ * 1.05) trend = std::string(RED) + " \xe2\x86\x91" + RESET;
-  else if (current > 1) trend = std::string(YELLOW) + " \xe2\x94\x80" + RESET;
-  last_loss_ = total_loss;
-
-  // Elapsed time
   double ms = elapsed_ms();
   std::string elapsed_str = format_ms(ms);
-
-  // ETA
   std::string eta_str = "?";
   if (current > 0 && current < total) {
     double per_epoch = ms / static_cast<double>(current);
-    double remaining = per_epoch * static_cast<double>(total - current);
-    eta_str = format_ms(remaining);
+    eta_str = format_ms(per_epoch * static_cast<double>(total - current));
   }
 
-  std::cout << "\r"
-            << DIM << "  " << std::setw(4) << current << "/" << std::setw(4) << total << RESET
-            << "  "
-            << progress_bar(filled, bar_w, done)
-            << "  "
-            << (done ? GREEN : YELLOW) << BOLD << std::fixed << std::setprecision(0)
-            << std::setw(6) << total_loss << RESET
-            << trend
-            << "  " << DIM << elapsed_str << RESET;
+  // Improvement vs epoch 1 (used by the live chip + log rows).
+  std::string imp;
+  const char* imp_color = GREEN;
+  if (first_loss_ > 1e-30 && current > 1) {
+    double pct = (1.0 - best_loss_ / first_loss_) * 100.0;
+    if (pct > 0.5) {
+      imp = "\xe2\x86\x93" + std::to_string(static_cast<int>(pct)) + "%";  // ↓
+    } else if (pct < -0.5) {
+      imp = "\xe2\x86\x91" + std::to_string(static_cast<int>(-pct)) + "%"; // ↑
+      imp_color = RED;
+    } else {
+      imp = "\xe2\x86\x92" + std::to_string(static_cast<int>(pct)) + "%";  // →
+      imp_color = YELLOW;
+    }
+  }
 
-  if (!done)
-    std::cout << " " << DIM << "ETA " << eta_str << RESET;
+  // ── Non-TTY: compact log rows (throttled for long runs) ───────────────
+  if (!stdout_is_tty()) {
+    if (current < total) {
+      int stride = std::max(1, total / 40);
+      if ((current - 1) % stride != 0) return;
+    }
+    int nd = static_cast<int>(std::to_string(total).size());
+    std::ostringstream ep;
+    ep << std::setw(nd) << current << "/" << total;
+
+    std::ostringstream loss_v;
+    loss_v << std::scientific << std::setprecision(2) << total_loss;
+    std::ostringstream gas_v;
+    gas_v << std::scientific << std::setprecision(2) << gas_loss;
+
+    std::ostringstream best_v;
+    if (current > 1 && best_epoch_ < current) {
+      best_v << "  best " << std::scientific << std::setprecision(2) << best_loss_
+             << " @" << best_epoch_;
+    }
+
+    std::cout << "  ep " << BOLD << ep.str() << RESET
+              << "  loss " << YELLOW << loss_v.str() << RESET
+              << "  gas " << CYAN << gas_v.str() << RESET;
+    if (!imp.empty()) std::cout << "  " << imp_color << imp << RESET;
+    if (!best_v.str().empty()) std::cout << best_v.str();
+    std::cout << DIM << "  · " << elapsed_str << RESET << "\n";
+    return;
+  }
+
+  // ── Narrow terminal (< 60 cols): fall back to the single-line spinner ──
+  int w = width();
+  if (w < 60) {
+    int bar_w = w - 46;
+    if (bar_w < 6) bar_w = 6;
+    if (bar_w > 40) bar_w = 40;
+    double frac = static_cast<double>(current) / static_cast<double>(total);
+    int filled = static_cast<int>(std::round(frac * static_cast<double>(bar_w)));
+    if (filled < 0) filled = 0;
+    if (filled > bar_w) filled = bar_w;
+    int nd = static_cast<int>(std::to_string(total).size());
+    std::ostringstream ep;
+    ep << std::setw(nd) << current << "/" << total;
+    std::cout << "\r"
+              << DIM << "  " << ep.str() << RESET
+              << "  " << progress_bar(filled, bar_w, done)
+              << "  " << (done ? GREEN : YELLOW) << BOLD << std::fixed << std::setprecision(0)
+              << std::setw(6) << total_loss << RESET;
+    if (done) best_epoch_ = current;  // keep best loader state
+    std::cout << DIM << "  " << elapsed_str << RESET;
+    if (!done) std::cout << DIM << "  ETA " << eta_str << RESET;
+    std::cout << std::flush;
+    if (done) std::cout << "\n";
+    return;
+  }
+
+  // ── TTY dashboard ──────────────────────────────────────────────────────
+  const int inner = w - 6;
+  const int nd = static_cast<int>(std::to_string(total).size());
+  const double frac = static_cast<double>(current) / static_cast<double>(total);
+
+  if (dashboard_active_) std::cout << "\033[5A\r";
+  dashboard_active_ = true;
+
+  // Row 0: top border + title
+  {
+    int fill = w - 15;
+    if (fill < 0) fill = 0;
+    std::cout << BOLD << "  ┌─ Training " << RESET
+              << DIM << repeat("─", static_cast<std::size_t>(fill)) << RESET
+              << BOLD << "┐" << RESET << "\n";
+  }
+
+  // Row 1: [bar]  cur/total · pct%   ETA · elapsed
+  {
+    int sw = inner - (2 * nd + 39);
+    if (sw < 8) sw = 8;
+    if (sw > 42) sw = 42;
+    int filled = static_cast<int>(std::round(frac * static_cast<double>(sw)));
+    if (filled < 0) filled = 0;
+    if (filled > sw) filled = sw;
+    std::string bar;
+    bar.reserve(static_cast<std::size_t>(sw) * 3);
+    if (done) {
+      bar += GREEN;
+      bar += repeat("█", static_cast<std::size_t>(sw));
+      bar += RESET;
+    } else {
+      bar += MAGENTA;
+      bar += repeat("█", static_cast<std::size_t>(filled));
+      bar += RESET;
+      bar += DIM;
+      bar += repeat("░", static_cast<std::size_t>(sw - filled));
+      bar += RESET;
+    }
+    std::ostringstream ep;
+    ep << std::setw(nd) << current << "/" << total;
+    std::string pct = std::to_string(static_cast<int>(std::round(frac * 100.0))) + "%";
+
+    std::vector<Seg> segs;
+    segs.push_back({nullptr, "["});
+    segs.push_back({nullptr, bar});
+    segs.push_back({nullptr, "] " + ep.str()});
+    segs.push_back({DIM, "  ·  "});
+    if (done) segs.push_back({GREEN, pct});
+    else segs.push_back({nullptr, pct});
+    if (!done) {
+      segs.push_back({DIM, "   ETA " + eta_str});
+    }
+    segs.push_back({DIM, "   ·   "});
+    segs.push_back({DIM, elapsed_str});
+    std::cout << "  │ " << compose_row(inner, segs) << " │\n";
+  }
+
+  // Row 2: loss sparkline + value + best chip + center saturation
+  {
+    int sw = inner - 60;
+    if (sw < 8) sw = 8;
+    if (sw > 40) sw = 40;
+    std::ostringstream v;
+    v << std::scientific << std::setprecision(2) << total_loss;
+    std::ostringstream b;
+    if (current > 1) b << " " << std::scientific << std::setprecision(2) << best_loss_
+                       << " @" << best_epoch_;
+
+    std::ostringstream sg;
+    sg << std::fixed << std::setprecision(3) << center_sg;
+    bool in_bounds = (center_sg >= -1e-4 && center_sg <= 1.0 + 1e-4);
+
+    std::vector<Seg> segs;
+    segs.push_back({BOLD, "loss  "});
+    segs.push_back({nullptr, sparkline(loss_window_, static_cast<std::size_t>(sw))});
+    segs.push_back({YELLOW, "  " + v.str()});
+    if (!imp.empty()) segs.push_back({imp_color, "  " + imp});
+    if (!b.str().empty()) {
+      segs.push_back({DIM, "   best"});
+      segs.push_back({GREEN, b.str()});
+    }
+    segs.push_back({DIM, "   Sg   "});
+    segs.push_back({in_bounds ? GREEN : RED, sg.str()});
+    segs.push_back({DIM, in_bounds ? "  ✓" : "  ✗ out of [0,1]"});
+    std::cout << "  │ " << compose_row(inner, segs) << " │\n";
+  }
+
+  // Row 3: gas sparkline + value · well / mass losses
+  {
+    int sw = inner - 58;
+    if (sw < 8) sw = 8;
+    if (sw > 36) sw = 36;
+    std::ostringstream gv;
+    gv << std::scientific << std::setprecision(2) << gas_loss;
+    std::ostringstream wv;
+    wv << std::scientific << std::setprecision(2) << well_loss;
+    std::ostringstream mv;
+    mv << std::scientific << std::setprecision(2) << mass_loss;
+
+    std::vector<Seg> segs;
+    segs.push_back({BOLD, "gas   "});
+    segs.push_back({CYAN, sparkline(gas_window_, static_cast<std::size_t>(sw))});
+    segs.push_back({CYAN, "  " + gv.str()});
+    segs.push_back({DIM, "   well "});
+    segs.push_back({nullptr, wv.str()});
+    segs.push_back({DIM, "   mass "});
+    segs.push_back({nullptr, mv.str()});
+    std::cout << "  │ " << compose_row(inner, segs) << " │\n";
+  }
+
+  // Row 4: bottom border
+  {
+    int fill = w - 4;
+    if (fill < 0) fill = 0;
+    std::cout << DIM << "  └" << repeat("─", static_cast<std::size_t>(fill)) << "┘" << RESET << "\n";
+  }
 
   std::cout << std::flush;
-
-  if (done) {
-    std::cout << "\n";
-    last_loss_ = 0.0;
-  }
+  if (done) last_loss_ = 0.0;
 }
 
 // ── Epoch line (printed every N epochs) ───────────────────────────────────

@@ -354,6 +354,8 @@ ParsedArgs parse_args(int argc, char* argv[]) {
       args.emit_history = true;
     } else if (match(a, "--emit-history") || match(a, "--emit_history")) {
       args.emit_history = true;
+    } else if (match(a, "--emit-ledger") || match(a, "--emit_ledger")) {
+      args.emit_ledger = true;
     } else if (args.cmd == Command::LICENSE) {
       if (match(a, "--hwid")) args.license_hwid = true;
     } else {
@@ -443,7 +445,8 @@ void print_usage(const char* prog, Command cmd) {
               << "  --history-out <path> Write per-epoch JSON history to file (default ~/.haql/history/<run_id>.json + /tmp/haql-last-run.json)\n"
               << "  --emit-history      Dump history JSON to stdout (opt-in, default off)\n"
               << "  --json              Alias for --emit-history\n"
-              << "  --verbose           Alias for --emit-history\n\n"
+              << "  --verbose           Alias for --emit-history\n"
+              << "  --emit-ledger       Per-epoch weights/gradnorm to stderr (debug, default off)\n\n"
             << "Examples:\n"
             << "  " << prog << " run -e 50 -n 800 -k 215 --phi 0.24\n"
             << "  " << prog << " run --perm 100 --phi 0.3 --pi 5000 --inj 8000 --prod 15000\n"

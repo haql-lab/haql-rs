@@ -56,6 +56,7 @@ struct ParsedArgs {
   bool json{false};
   bool verbose{false};
   bool emit_history{false};
+  bool emit_ledger{false};
 
   std::string history_data;
   double lambda_data{1.0};

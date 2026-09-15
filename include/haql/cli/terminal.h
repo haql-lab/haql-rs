@@ -2,6 +2,7 @@
 #define HAQL_CLI_TERMINAL_H
 
 #include <chrono>
+#include <deque>
 #include <string>
 #include <vector>
 
@@ -50,7 +51,8 @@ public:
   void phase_done();
 
   // ── Training ────────────────────────────────────────────────────────
-  void progress(int current, int total, double total_loss, double gas_loss);
+  void progress(int current, int total, double total_loss, double gas_loss,
+                double well_loss, double mass_loss, double center_sg);
   void epoch_line(int ep, int total, double loss, double dt_ms);
   void train_summary(int epochs, double total_time_s, double final_loss);
   void train_summary(int epochs, double total_time_s, double best_loss, int best_epoch, double final_loss);
@@ -80,6 +82,12 @@ private:
   Clock::time_point t0_;
   Clock::time_point phase_t0_;
   double last_loss_{0.0};
+  double best_loss_{0.0};
+  double first_loss_{0.0};
+  int best_epoch_{0};
+  std::deque<double> loss_window_;
+  std::deque<double> gas_window_;
+  bool dashboard_active_{false};
 };
 
 } // namespace haql

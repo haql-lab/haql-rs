@@ -67,7 +67,7 @@ int cmd_validate(const ParsedArgs& args) {
   solver.set_epoch_callback(
     [&](int ep, Real, Real, Real, Real, Real, Real tot) {
       term.progress(ep + 1, static_cast<int>(n_epochs),
-                    static_cast<double>(tot), 0.0);
+                    static_cast<double>(tot), 0.0, 0.0, 0.0, 0.0);
     });
 
   std::cout << "\n";

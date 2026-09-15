@@ -151,6 +151,7 @@ int cmd_run(const ParsedArgs& args_in) {
   solver.set_adaptive_collocation(0.60, 0.030);
   solver.set_sigma_curriculum(0.15, 0.06);
   solver.set_well_weight(args.weight_well, 0.12);
+  solver.set_emit_ledger(args.emit_ledger);
   // IDW hard-output constraints pin well pressures/saturations to FDM targets
   // Honesty: default ON = circular (told the answer). Use --disable-idw for physics-only (currently diverges).
   if (!args.disable_idw) {
@@ -210,16 +211,16 @@ int cmd_run(const ParsedArgs& args_in) {
     [&](int ep, Real lo, Real lg, Real lbc, Real lic, Real lbnd, Real well, Real mass, Real anchor, Real data, Real tot) {
       last = {lo, lg, lbc, lic, lbnd, well, mass, anchor, data, tot};
       history.push_back(last);
-      term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot),
-                    static_cast<double>(lg));
       // Log Center Sg (no-target node) every epoch to verify [0,1] throughout
-      {
-        auto [p_c, sg_c] = solver.predict(0.5, 0.5, args.eval_time);
-        center_sg_history.push_back(sg_c);
-        if (sg_c < -1e-6 || sg_c > 1.0 + 1e-6) {
-          std::cerr << "__HAQL_CENTER_SG_VIOLATION__ epoch=" << ep << " sg_center=" << sg_c << " (outside [0,1])\n";
-        }
+      auto pc_ = solver.predict(0.5, 0.5, args.eval_time);
+      Real sg_c = pc_.second;
+      center_sg_history.push_back(sg_c);
+      if (sg_c < -1e-6 || sg_c > 1.0 + 1e-6) {
+        std::cerr << "__HAQL_CENTER_SG_VIOLATION__ epoch=" << ep << " sg_center=" << sg_c << " (outside [0,1])\n";
       }
+      term.progress(ep + 1, static_cast<int>(ne), static_cast<double>(tot),
+                    static_cast<double>(lg), static_cast<double>(well),
+                    static_cast<double>(mass), static_cast<double>(sg_c));
       // Debug experiments: freeze IDW / halve LR after N
       if (args.freeze_idw_after >= 0 && ep == args.freeze_idw_after) {
         std::cerr << "__HAQL_EXPERIMENT__ freeze_idw_after=" << args.freeze_idw_after << " disabling IDW at epoch " << ep << "\n";

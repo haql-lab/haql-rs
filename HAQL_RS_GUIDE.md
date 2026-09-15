@@ -102,6 +102,7 @@ ctest --test-dir build -R test_   # 7/7 should pass: tensor, autograd, pinn, rag
 --lambda-oil/gas/bc/ic/well, --weight-well  loss weights
 --no-idw / --disable-idw  disable IDW hard constraints
 --rar-interval <n>        RAR adaptive (0=off, R&D)
+--emit-ledger             per-epoch weights/gradnorm to stderr (debug, default off)
 -o, --output <csv> -q --quiet
 ```
 
@@ -117,6 +118,14 @@ Well Results: Injector 4801 psi / 0% | Producer 3840 psi / 8.6% -> Match ✓
 FDM Reference Comparison: Δ 0 psi (IDW ON) — with --disable-idw will diverge
 __HAQL_HISTORY_JSON__ [...]  # per-epoch loss for ledger
 ```
+
+**Live training dashboard** (interactive terminal only): during `run` you get a 4-line
+self-refreshing box — progress bar + ETA/elapsed, a total-loss sparkline with live
+"best @epoch / ↓%" convergence chip, center saturation (Sg must stay in [0,1], shown
+`✓`/`✗`), and a gas-loss sparkline plus well/mass residuals. When output is piped or
+logged (not a TTY) it falls back to compact per-epoch log rows instead, so CI files
+stay clean. `-q` suppresses it entirely. Debug per-epoch weights/gradnorms are off by
+default — re-enable with `--emit-ledger`.
 
 *IDW ON (default): `solver.set_idw_enabled(true)` in `src/cli/run.cpp:30` pins wells to `4801/3840 psi Sg 0.086` via Shepard IDW — demo matches FDM by construction. Use `--disable-idw` to test true physics (currently not validated).*
 *Single-phase: 38 psi (0.8%) SPE-1, 8 psi (0.3%) hetero — fully physics-based, no IDW.*
