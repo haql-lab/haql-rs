@@ -28,7 +28,13 @@ else()
   foreach(flag IN LISTS CXX_WARNS)
     add_compile_options($<$<COMPILE_LANGUAGE:CXX>:${flag}>)
   endforeach()
-  add_compile_options(-D_FORTIFY_SOURCE=3)
+  # Level 3 needs GCC 12+; older GCC (e.g. Ubuntu 20.04's GCC 9) predefines
+  # level 2 via specs, so redefining to 3 errors out under -Werror.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS "12")
+    add_compile_options(-D_FORTIFY_SOURCE=2)
+  else()
+    add_compile_options(-D_FORTIFY_SOURCE=3)
+  endif()
   include(CheckCXXCompilerFlag)
   foreach(flag IN LISTS -fstack-protector-strong -fstack-clash-protection
                          -fcf-protection=full -fvisibility=hidden)

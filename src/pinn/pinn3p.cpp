@@ -35,7 +35,7 @@ std::tuple<Real,Real,Real> ThreePhaseMLP::forward_raw(Real x, Real y, Real t){
   Real sg = 0.5*(math_tanh(sg_raw)+1.0)*0.3;
   Real sw = 0.2 + 0.5*(math_tanh(sw_raw)+1.0)*0.4;
   Real p = 0.8 + 0.4*math_tanh(p_raw);
-  if(p<0.2) p=0.2; if(p>1.5) p=1.5;
+  if (p < 0.2) { p = 0.2; } if (p > 1.5) { p = 1.5; }
   Real So=1.0 - sg - sw;
   if(So < 0.05){
     Real scale = 0.95/(sg+sw);

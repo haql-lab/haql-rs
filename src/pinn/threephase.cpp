@@ -31,7 +31,7 @@ Real ThreePhaseReservoir::well_source(Real x, Real y, int phase,
   Real invV=inv_volume();
   // producer
   Real So_prod = 1.0 - Sg_prod - Sw_prod;
-  if (So_prod<0) So_prod=0; if (So_prod>1) So_prod=1;
+  if (So_prod < 0) { So_prod = 0; } if (So_prod > 1) { So_prod = 1; }
   // compute per-phase production rate
   if(phase==0){ // oil
     Real q_o_RB=0;

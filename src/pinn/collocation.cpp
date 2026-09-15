@@ -172,9 +172,11 @@ Tensor CollocationSampler::sample_rar(
   std::uniform_real_distribution<Real> dist_y(ymin, ymax);
   std::uniform_real_distribution<Real> dist_t(tmin, tmax);
 
-  Index n_uniform = static_cast<Index>(keep_uniform * static_cast<Real>(n));
-  if (n_uniform < 0) n_uniform = 0;
-  if (n_uniform > n) n_uniform = n;
+  Index n_uniform = 0;
+  if (keep_uniform > 0) {
+    n_uniform = static_cast<Index>(keep_uniform * static_cast<Real>(n));
+    if (n_uniform > n) n_uniform = n;
+  }
   Index n_adaptive = n - n_uniform;
 
   // Build candidate pool and score by |residual|.

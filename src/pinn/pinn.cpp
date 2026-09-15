@@ -73,7 +73,7 @@ void PINNSolver::train(
       Real pt  = (p_tp - p0) / eps;
       Real src = physics_.well_source(x, y);
 
-      auto nn = [this](Real x, Real y, Real t) { return model_->forward_raw(x, y, t); };
+      auto nn = [this](Real lx, Real ly, Real lt) { return model_->forward_raw(lx, ly, lt); };
       auto dt = physics_.compute_div_term(x, y, t, nn);
 
       Real r = pt - dt.value - src;

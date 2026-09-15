@@ -11,8 +11,8 @@ std::pair<Real, Real> grid_to_normalized(const Grid& grid, size_t i, size_t j) {
   if (nx <= 0 || ny <= 0) return {0.05, 0.05};
   Real x = (static_cast<Real>(i) - 0.5) / nx;
   Real y = (static_cast<Real>(j) - 0.5) / ny;
-  if (x < 0) x = 0; if (x > 1) x = 1;
-  if (y < 0) y = 0; if (y > 1) y = 1;
+  if (x < 0) { x = 0; } if (x > 1) { x = 1; }
+  if (y < 0) { y = 0; } if (y > 1) { y = 1; }
   return {x,y};
 }
 
