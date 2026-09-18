@@ -2,6 +2,7 @@
 #include "haql/schema/units.h"
 #include <algorithm>
 #include <cctype>
+#include <filesystem>
 #include <fstream>
 #include <sstream>
 #include <unordered_set>
@@ -9,6 +10,22 @@
 namespace haql {
 
 using namespace units;
+
+// days-from-civil (Howard Hinnant) and day difference for DATES records
+static int64_t days_from_civil(int32_t y, uint32_t m, uint32_t d) {
+  y -= static_cast<int32_t>(m <= 2);
+  int32_t era = (y >= 0 ? y : y - 399) / 400;
+  uint32_t yoe = static_cast<uint32_t>(y - era * 400);
+  uint32_t doy =
+      (153u * (m + (m > 2 ? 0u : 12u) - 3u) + 2u) / 5u + d - 1u;
+  uint32_t doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+  return static_cast<int64_t>(era) * 146097 + static_cast<int64_t>(doe) - 719468;
+}
+
+static int64_t days_between(const Date& a, const Date& b) {
+  return days_from_civil(b.year, b.month, b.day) -
+         days_from_civil(a.year, a.month, a.day);
+}
 
 static std::string to_upper_copy(const std::string& s) {
   std::string u = s;
@@ -124,7 +141,7 @@ std::vector<std::string> expand_repeats(const std::vector<std::string>& raw) {
 
 static bool is_supported_keyword(const std::string& tok) {
   static const std::unordered_set<std::string> S = {
-    "TITLE","START","FIELD","METRIC","DIMENS","DX","DY","DZ","TOPS","PERMX","PERMY","PERMZ","PORO","PVTO","PVDG","PVTW","PVTWS","DENSITY","ROCK","SWOF","SGOF","SOF3","SWFN","SGFN","EQUIL","WELSPECS","COMPDAT","WCONINJE","WCONPROD","TSTEP"
+    "TITLE","START","FIELD","METRIC","DIMENS","NDIVIX","NDIVIY","NDIVIZ","SPECGRID","DX","DY","DZ","TOPS","PERMX","PERMY","PERMZ","PORO","PVTO","PVDG","PVTW","PVTWS","DENSITY","ROCK","SWOF","SGOF","SOF3","SWFN","SGFN","EQUIL","WELSPECS","COMPDAT","WCONINJE","WCONPROD","TSTEP","DATES"
   };
   return S.find(tok)!=S.end();
 }
@@ -282,6 +299,7 @@ public:
         if (pos < tokens.size() && tokens[pos]=="/") ++pos;
       } else if (tok_upper == "DIMENS") {
         ++pos;
+        if (pos < tokens.size() && tokens[pos] == "/") ++pos; // '='-style "DIMENS / NX NY NZ /"
         auto rec = collect_until_slash();
         auto expanded = expand_repeats(rec);
         if (expanded.size() < 3) throw ParseError("DIMENS requires 3 integers NX NY NZ");
@@ -292,6 +310,34 @@ public:
         if (nx==0||ny==0||nz==0) throw ParseError("DIMENS dimensions must be >0");
         if (nx>10000||ny>10000||nz>10000) throw ParseError("DIMENS dimensions unreasonably large");
         grid_nx=nx; grid_ny=ny; grid_nz=nz; seen_dimens=true;
+      } else if (tok_upper=="NDIVIX" || tok_upper=="NDIVIY" || tok_upper=="NDIVIZ" || tok_upper=="SPECGRID") {
+        // Handles classic per-axis records (NDIVIX 19 / ...) and the '='-style
+        // grouped RUNSPEC form "NDIVIX NDIVIY NDIVIZ / 19 28 5 /".
+        ++pos;
+        while (pos < tokens.size()) {
+          std::string up = to_upper_copy(tokens[pos]);
+          if (up=="NDIVIX" || up=="NDIVIY" || up=="NDIVIZ" || up=="SPECGRID") { ++pos; continue; }
+          if (tokens[pos] == "/") { ++pos; continue; }
+          break;
+        }
+        auto rec = collect_until_slash();
+        auto expanded = expand_repeats(rec);
+        if (expanded.size() < 3) throw ParseError("NDIVIX/SPECGRID requires 3 integers NX NY NZ");
+        size_t nx, ny, nz;
+        try { nx = static_cast<size_t>(std::stoul(expanded[0])); } catch(...) { throw ParseError("NDIVIX/SPECGRID invalid NX '" + expanded[0] + "'"); }
+        try { ny = static_cast<size_t>(std::stoul(expanded[1])); } catch(...) { throw ParseError("NDIVIX/SPECGRID invalid NY '" + expanded[1] + "'"); }
+        try { nz = static_cast<size_t>(std::stoul(expanded[2])); } catch(...) { throw ParseError("NDIVIX/SPECGRID invalid NZ '" + expanded[2] + "'"); }
+        if (nx==0||ny==0||nz==0) throw ParseError("NDIVIX/SPECGRID dimensions must be >0");
+        if (nx>10000||ny>10000||nz>10000) throw ParseError("NDIVIX/SPECGRID dimensions unreasonably large");
+        grid_nx=nx; grid_ny=ny; grid_nz=nz; seen_dimens=true;
+        // optional spec-system token following the record (e.g. "SPECGRID ... / F")
+        if (pos < tokens.size()) {
+          const std::string& pk = tokens[pos];
+          if (!pk.empty() && std::isalpha(static_cast<unsigned char>(pk[0]))) {
+            std::string up = to_upper_copy(pk);
+            if (!is_supported_keyword(up) && !is_section_marker(up) && !is_corner_point_keyword(up)) ++pos;
+          }
+        }
       } else if (tok_upper == "DX") {
         ++pos;
         auto rec = collect_until_slash();
@@ -630,6 +676,44 @@ public:
         }
         if (schedule_steps.empty()) schedule_steps.push_back(ScheduleStep{0,0,controls,0});
         else schedule_steps.push_back(ScheduleStep{0,0,controls, schedule_steps.size()});
+      } else if (tok_upper=="DATES") {
+        // Multi-record: "DAY 'MON' YEAR /" repeated until next keyword. Each
+        // record contributes a step whose duration is the elapsed days since
+        // the previous record/start, appended to tstep_durations.
+        ++pos;
+        bool have_start = metadata.start_date.has_value();
+        Date last = metadata.start_date.value_or(Date(1, 1, 1970));
+        bool first_record = true;
+        while (pos < tokens.size()) {
+          const std::string& pk = tokens[pos];
+          if (pk == "/") { ++pos; continue; }
+          if (!pk.empty() && std::isalpha(static_cast<unsigned char>(pk[0]))) {
+            std::string up = to_upper_copy(pk);
+            if (is_supported_keyword(up) || is_section_marker(up) || is_corner_point_keyword(up)) break;
+            break; // unknown keyword terminates DATES block
+          }
+          auto rec = collect_until_slash();
+          auto expanded = expand_repeats(rec);
+          if (expanded.size() < 3) throw ParseError("DATES record requires DAY MONTH YEAR");
+          uint32_t day;
+          try { day = static_cast<uint32_t>(std::stoul(expanded[0])); } catch(...) { throw ParseError("DATES invalid day '" + expanded[0] + "'"); }
+          std::string month_str = strip_quotes_cpp(expanded[1]);
+          int32_t year;
+          try { year = static_cast<int32_t>(std::stol(expanded[2])); } catch(...) { throw ParseError("DATES invalid year '" + expanded[2] + "'"); }
+          auto d = Date::from_eclipse(day, month_str, year);
+          if (!d) throw ParseError("DATES invalid month '" + month_str + "'");
+          if (day == 1 && month_str == "JAN" && year == 0) { last = Date(1, 1, 1970); continue; } // ECLIPSE reset date
+          int64_t delta = days_between(last, *d);
+          if (delta < 0) throw ParseError("DATES out of order: " + d->to_string() + " before " + last.to_string());
+          if (first_record && !have_start) {
+            // no START: first DATES only establishes the reference
+            last = *d; first_record = false; continue;
+          }
+          tstep_durations.push_back(static_cast<Real>(delta));
+          last = *d;
+          first_record = false;
+        }
+        if (first_record && !have_start) warnings.push_back("DATES keyword with no records — ignored");
       } else if (tok_upper=="TSTEP") {
         ++pos;
         auto rec = collect_until_slash();
@@ -773,12 +857,61 @@ ParseResult parse_eclipse_string(const std::string& content) {
   return parser.parse();
 }
 
-ParseResult parse_eclipse_file(const std::string& path) {
+static std::string read_file_or_throw(const std::string& path) {
   std::ifstream f(path);
   if (!f) throw ParseError("cannot read file '" + path + "'");
   std::stringstream ss;
   ss << f.rdbuf();
-  auto res = parse_eclipse_string(ss.str());
+  return ss.str();
+}
+
+// Resolves `INCLUDE 'file' /` statements (single-level, path relative to the
+// including deck) by splicing the included deck's tokens in place. Cycle-safe
+// and depth-bounded so a malformed deck fails loudly instead of silently
+// running with defaults.
+static std::vector<std::string> tokenize_with_includes(
+    const std::string& path, int depth, std::unordered_set<std::string>& active) {
+  if (depth > 8) throw ParseError("INCLUDE nesting too deep at '" + path + "'");
+  std::string cleaned = strip_eclipse_comments(read_file_or_throw(path));
+  auto toks = tokenize_eclipse(cleaned);
+  std::vector<std::string> out;
+  out.reserve(toks.size());
+  size_t i = 0;
+  while (i < toks.size()) {
+    if (to_upper_copy(toks[i]) == "INCLUDE") {
+      ++i;
+      std::vector<std::string> rec;
+      while (i < toks.size() && toks[i] != "/") rec.push_back(toks[i++]);
+      if (i < toks.size()) ++i; // consume '/'
+      if (rec.empty()) throw ParseError("INCLUDE requires a filename after '" + path + "'");
+      std::string fname = strip_quotes_cpp(rec[0]);
+      std::filesystem::path inc = std::filesystem::path(path).parent_path() / fname;
+      std::string inc_path = inc.lexically_normal().string();
+      if (!std::filesystem::is_regular_file(inc) && std::filesystem::is_regular_file(fname)) {
+        inc_path = fname; // cwd fallback
+      }
+      if (!std::filesystem::is_regular_file(inc_path)) {
+        throw ParseError("INCLUDE file not found: '" + inc_path + "' (referenced from " + path + ")");
+      }
+      if (active.count(inc_path)) throw ParseError("recursive INCLUDE of '" + inc_path + "'");
+      active.insert(inc_path);
+      auto included = tokenize_with_includes(inc_path, depth + 1, active);
+      active.erase(inc_path);
+      out.insert(out.end(), included.begin(), included.end());
+    } else {
+      out.push_back(toks[i]);
+      ++i;
+    }
+  }
+  return out;
+}
+
+ParseResult parse_eclipse_file(const std::string& path) {
+  std::unordered_set<std::string> active{std::filesystem::absolute(path).lexically_normal().string()};
+  auto tokens = tokenize_with_includes(path, 0, active);
+  if (tokens.empty()) throw ParseError("empty or comment-only file");
+  EclipseParser parser(tokens);
+  auto res = parser.parse();
   res.model.metadata.source_format = "ECLIPSE";
   return res;
 }

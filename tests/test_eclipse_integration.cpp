@@ -355,6 +355,92 @@ TSTEP 10 /
     CHECK(true, "validate not broken (additive only)");
   }
 
+  // ── Test 9: grouped RUNSPEC NDIVIX + INCLUDE + DATES (PUNQ-style) ──
+  {
+    std::string inc = R"DATA(
+DX
+  48*100 /
+DY
+  48*100 /
+DZ
+  48*10 /
+PERMX
+  48*215 /
+PERMY
+  48*215 /
+PERMZ
+  48*21.5 /
+PORO
+  48*0.242 /
+)DATA";
+    std::string inc_path = "/tmp/haql_eclipse_inc_arrays.DATA";
+    {
+      std::ofstream f(inc_path);
+      f << inc;
+      f.close();
+    }
+    std::string modern = R"DATA(
+RUNSPEC
+= NDIVIX NDIVIY NDIVIZ
+   8 6 1 /
+= OIL WAT GAS DISGAS
+   T   T   T     T   /
+TITLE 'NDIV GROUP' /
+START
+  1 JAN 2020 /
+FIELD
+GRID
+INCLUDE
+  'haql_eclipse_inc_arrays.DATA'
+/
+PROPS
+PVTO
+  300 1.100 0.80 /
+  4000 1.200 0.70 /
+ /
+PVDG
+  300 0.0015 0.015 /
+  4000 0.0012 0.016 /
+ /
+SWOF
+  0.2 0.0 1.0 0.0 /
+  1.0 1.0 0.0 0.0 /
+ /
+SOLUTION
+EQUIL
+  1000 4000 1500 0 1000 0 1 0 0 /
+SCHEDULE
+WELSPECS
+  'INJ' 'G1' 1 1 1000 'WATER' /
+  'PROD' 'G1' 8 6 1000 'OIL' /
+ /
+COMPDAT
+  'INJ' 1 1 1 1 'OPEN' 0 100 /
+  'PROD' 8 6 1 1 'OPEN' 0 100 /
+ /
+WCONINJE
+  'INJ' 'WATER' 'OPEN' 'RATE' 10000 /
+ /
+WCONPROD
+  'PROD' 'OPEN' 'ORAT' 20000 0 0 0 0 1000 /
+ /
+DATES
+  1 'JUN' 2020 /
+  1 'JAN' 2021 /
+END
+)DATA";
+    std::string modern_path = write_tmp(modern, "modern");
+    auto r = run_cmd(bin + " run --from-eclipse " + modern_path + " -e 1 --quiet 2>&1");
+    CHECK(r.exit_code==0, "modern grouped-NDIVIX exits 0");
+    CHECK(!contains_ci(r.output, "INCLUDE file not found"), "INCLUDE resolved");
+    CHECK(contains_ci(r.output, "warning") || contains_ci(r.output, "unsupported"), "modern warns on ad-hoc runspec flags");
+    CHECK(contains(r.output, "--perm") && contains(r.output, "215"), "modern resolved perm from included arrays");
+    CHECK(contains(r.output, "366"), "modern tmax 366 from DATES (152+214 days)");
+    CHECK(contains(r.output, "Training PINN") || contains(r.output, "Training Complete"), "modern trains");
+    std::remove(modern_path.c_str());
+    std::remove(inc_path.c_str());
+  }
+
   // Cleanup
   std::remove(minimal_path.c_str());
   std::remove(metric_path.c_str());
