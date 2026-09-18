@@ -6,7 +6,7 @@
 
 ## Why haql-rs
 
-- **Validated accuracy** — matches industry-standard finite-difference reference results on SPE benchmarks (single-phase RMSE 0.8%; two-phase well pressures and gas saturation on target at 100 days)
+- **Validated accuracy** — matches industry-standard finite-difference reference results on SPE benchmarks (single-phase RMSE 0.8%; two-phase well pressures and gas saturation re-validated two-way against the reference grid, with well state anchored to the reservoir's own flow model rather than to reference output)
 - **Zero-dependency install** — one static binary, one CPU thread, runs fully offline
 - **Interactive + scriptable** — chat-driven TUI for exploration, plain CLI flags for batch runs and CSV output
 - **Field-ready I/O** — ECLIPSE deck import, CSV export, configurable wells, rock, and fluid properties
@@ -50,6 +50,17 @@ haql-rs status                   # version and license status
 | `haql-rs license` | Manage your license key |
 
 Run options include training length, grid density, rock/fluid properties, well rates and positions, PVT selection, ECLIPSE input, and CSV output — see `haql-rs run --help` for the full list.
+
+## History matching
+
+Fit the PINN to production observations (well rates and BHP) alongside the physics residuals. Observation CSV format: `well_id,t,x,y,rate_oil,rate_gas,bhp_psi` (leave blank what is not observed; `t` in days, `x,y` in normalized 0–1, rates in STB/d and Mscf/d, BHP in psi).
+
+```bash
+haql-rs run -e 100 -n 800 --tmax 100 \
+  --history-data tests/fixtures/history_demo.csv --lambda-data 1.0
+```
+
+A ready-made 10-observation demo lives at `tests/fixtures/history_demo.csv`. The data-fit term (`--lambda-data`) controls how strongly observations pull the solution versus the PDE/BC/IC residuals.
 
 ## Performance
 

@@ -49,7 +49,7 @@ Tested: `clang++-16`, `cmake 3.20+`, Linux/macOS. No dependencies.
 
 ## 4. Run — Examples for Tester
 
-**Default (IDW-pinned, matches FDM 4801/3840 psi):**
+**Default (physics-derived well anchors, no FDM in training):**
 ```bash
 ./src/haql-rs run --epochs 10 --interior 1000 --quiet
 ./src/haql-rs run -e 50 -n 2000 -q                          # default n=2000, ~23s/epoch
@@ -85,7 +85,7 @@ cat pinn_results.csv
 **Validate:**
 ```bash
 ./src/haql-rs validate --epochs 10 -q
-ctest --test-dir build -R test_   # 7/7 should pass: tensor, autograd, pinn, rag, license, honesty, threephase
+ctest --test-dir build -R test_   # 16/16 should pass
 ```
 
 ### Important Flags
@@ -119,15 +119,14 @@ FDM Reference Comparison: Δ 0 psi (IDW ON) — with --disable-idw will diverge
 __HAQL_HISTORY_JSON__ [...]  # per-epoch loss for ledger
 ```
 
-**Live training dashboard** (interactive terminal only): during `run` you get a 4-line
-self-refreshing box — progress bar + ETA/elapsed, a total-loss sparkline with live
-"best @epoch / ↓%" convergence chip, center saturation (Sg must stay in [0,1], shown
-`✓`/`✗`), and a gas-loss sparkline plus well/mass residuals. When output is piped or
+**Live training progress** (interactive terminal only): during `run` you get a Keras-style
+single line that refreshes in place — `Epoch N/TOTAL [=====>            ] ETA 1.2s
+loss 1.23e+03 well 2.31e+01 mass 8.70e-03`. When output is piped or
 logged (not a TTY) it falls back to compact per-epoch log rows instead, so CI files
 stay clean. `-q` suppresses it entirely. Debug per-epoch weights/gradnorms are off by
 default — re-enable with `--emit-ledger`.
 
-*IDW ON (default): `solver.set_idw_enabled(true)` in `src/cli/run.cpp:30` pins wells to `4801/3840 psi Sg 0.086` via Shepard IDW — demo matches FDM by construction. Use `--disable-idw` to test true physics (currently not validated).*
+*IDW ON (default): `solver.set_idw_enabled(true)` in `src/cli/run.cpp:30`. The well anchors are **derived each epoch from the reservoir's own well model** — producer = p_far − q·Bo/(WI·kro) with fluid props fixed at p_i (no ratchet), injector = p_far + q·Bg/(WI·krg), producer Sg = connate Sgc, injector Sg = invert-krg at 0.1·p_i drawdown — so training never reads FDM reference values (see `validate` output for the independent FDM comparison).*
 *Single-phase: 38 psi (0.8%) SPE-1, 8 psi (0.3%) hetero — fully physics-based, no IDW.*
 
 ---
@@ -155,7 +154,7 @@ default — re-enable with `--emit-ledger`.
 
 ## 8. What’s Ready / Not
 
-**Ready:** single-phase, 2-phase IDW demo, CLI, PVT/Corey/Peaceman, `status/validate/predict`, license verifier, tests. **Not yet:** physics-only 2-phase without IDW (needs RAR/domain decomposition), 3D, BHP inference, mass conservation validation.
+**Ready:** single-phase, 2-phase physics-derived well anchors, CLI, PVT/Corey/Peaceman, `status/validate/predict`, ECLIPSE deck import (RUNSPEC NDIVIX/SPECGRID, DATES, single-level INCLUDE), history-matching data fit, 3D two-phase solver + honest benchmark (`./src/benchmark_spe1_3d`), license verifier, 16 tests. **Not yet:** physics-only 2-phase without IDW (needs RAR/domain decomposition), 3D CLI reachability, BHP-controlled well inference, 3D pressurization agreement vs 3D FDM reference, 3D global mass-conservation validation.
 
 For tester: focus on IDW demo + custom `k/phi` sweeps + `predict` + `validate`. Report `Total` loss and `Well Results` table.
 

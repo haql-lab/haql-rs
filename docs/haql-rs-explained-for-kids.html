@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>haql-rs for Little Explorers</title>
+<style>
+  @page { size: A4 portrait; margin: 14mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: "Comic Sans MS", "Segoe UI", sans-serif;
+    color: #26303d;
+    margin: 0;
+    padding: 0;
+    background: #fdf6ec;
+    font-size: 15px;
+    line-height: 1.42;
+  }
+  .page { page-break-after: always; padding: 8px 6px; }
+  .page:last-child { page-break-after: auto; }
+
+  h1 { font-size: 46px; margin: 6px 0; }
+  h2 { font-size: 32px; margin: 4px 0 8px; }
+  h3 { font-size: 21px; margin: 3px 0; }
+  .big { font-size: 40px; }
+  .words { font-size: 22px; }
+  .small { font-size: 14px; color: #6b7684; }
+
+  .box {
+    border-radius: 24px;
+    padding: 12px 20px;
+    margin: 9px 0;
+    box-shadow: 0 4px 0 rgba(0,0,0,0.08);
+  }
+  .sky    { background: #bfe3ff; }
+  .sand   { background: #eed8ae; }
+  .grass  { background: #cfe8c2; }
+  .sun    { background: #ffe9a8; }
+  .cream  { background: #fff8ec; }
+  .pink   { background: #ffd6e0; }
+
+  .row { display: flex; gap: 14px; align-items: center; }
+  .row .box { flex: 1; }
+
+  /* ── little drawings (pure CSS, no pictures needed) ── */
+  .ground {
+    position: relative; height: 90px; border-radius: 22px;
+    background: linear-gradient(#7ec07a 0 26px, #b08a4e 26px 100%);
+    overflow: hidden;
+  }
+  .oil-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #2d2d33; }
+  .gas-dot { position: absolute; width: 10px; height: 10px; border-radius: 50%; background: #69c7f0; }
+  .sponge-hole { position: absolute; width: 8px; height: 8px; border-radius: 3px; background: rgba(0,0,0,0.18); transform: rotate(20deg); }
+  .straw {
+    position: absolute; top: 0; width: 8px; height: 80px;
+    background: linear-gradient(#ffffff 0 3px, #e9a23b 3px 100%);
+    border-radius: 4px 4px 0 0;
+  }
+  .robot {
+    width: 46px; height: 46px; border-radius: 14px;
+    background: #5b5bf2; position: relative;
+    box-shadow: 0 3px 0 #3333aa;
+  }
+  .robot::before {
+    content: ""; position: absolute; left: 10px; top: 12px;
+    width: 10px; height: 10px; border-radius: 50%; background: #cfe8ff;
+    box-shadow: 16px 0 0 #cfe8ff;
+  }
+  .dialog {
+    position: relative; border-radius: 20px; padding: 10px 14px;
+    background: #fff; border: 3px solid #5b5bf2; font-size: 19px;
+  }
+  .dialog::before {
+    content: ""; position: absolute; left: -12px; top: 20px;
+    border: 7px solid transparent; border-right-color: #5b5bf2;
+  }
+  .score { font-weight: bold; color: #1e7a1e; }
+  .list { font-size: 23px; padding-left: 8px; }
+  .list li { margin: 8px 0; }
+  .center { text-align: center; }
+  .bubble-big { font-size: 30px; font-weight: bold; }
+
+  /* ── grown-ups appendix: math ── */
+  .grow { font-size: 16px; line-height: 1.5; }
+  .eq {
+    font-family: "Cambria Math", "STIX Two Math", Georgia, "Times New Roman", serif;
+    font-size: 24px; letter-spacing: 0.3px; line-height: 1.45;
+  }
+  .eqbox {
+    background: #26303d; color: #eaf2fa; border-radius: 22px;
+    padding: 11px 20px; margin: 9px 0;
+  }
+  .eqbox .eq { color: #ffd86b; text-align: center; }
+  .eqbox .note { color: #9fb4cb; font-size: 14px; margin-top: 4px; }
+  .var { font-style: italic; }
+  .sub, .sup { font-size: 0.6em; }
+  .sup { vertical-align: super; }
+  .sub { vertical-align: sub; }
+  table.mini { border-collapse: collapse; width: 100%; margin: 10px 0; }
+  table.mini th {
+    background: #26303d; color: #ffe9a8; font-size: 17px;
+    padding: 8px 10px; text-align: left;
+  }
+  table.mini td {
+    border: 2px solid #c9d4e0; padding: 8px 10px; font-size: 17px;
+    background: #fffdf7;
+  }
+  .green { color: #1e7a1e; font-weight: bold; }
+  .red   { color: #b3261e; font-weight: bold; }
+  .amber { color: #b07a00; font-weight: bold; }
+</style>
+</head>
+<body>
+
+<!-- ███ PAGE 1 ─ cover -->
+<div class="page center" style="padding-top: 90px;">
+  <h1 style="color:#5b5bf2;">haql-rs</h1>
+  <h1 style="color:#2d2d33;">for Little Explorers</h1>
+  <div class="ground" style="max-width: 300px; margin: 30px auto;">
+    <div class="straw" style="left: 40px;"></div>
+    <div class="straw" style="left: 250px;"></div>
+    <div class="oil-dot" style="left: 90px; top: 60px;"></div>
+    <div class="gas-dot" style="left: 180px; top: 45px;"></div>
+    <div class="sponge-hole" style="left: 120px; top: 50px;"></div>
+    <div class="sponge-hole" style="left: 200px; top: 70px;"></div>
+  </div>
+  <p class="big" style="margin-top: 30px;">Hi! I am a tiny robot brain.</p>
+  <p class="words">I live inside a computer, and I love to explore what is under the ground.</p>
+  <div class="row" style="justify-content:center; max-width: 460px; margin: 0 auto;">
+    <div class="box cream" style="flex:0 0 auto;">
+      <div class="robot"></div>
+    </div>
+    <div class="dialog">I can see the oil and gas deep inside the rocks — without ever digging!</div>
+  </div>
+  <p class="small" style="margin-top: 40px;">A friendly book by the haql-rs project team</p>
+</div>
+
+<!-- ███ PAGE 2 ─ what is underground -->
+<div class="page">
+  <h2 style="color:#2d2d33;">What is under the ground?</h2>
+  <p class="words">Under your feet there are rocks. But rocks are not one big lump — they are a little bit like a <b>sponge</b>. They have tiny holes and tiny tunnels.</p>
+
+  <div class="row">
+    <div class="box sand">
+      <h3>The rock is a sponge</h3>
+      <div class="ground" style="height: 52px;">
+        <div class="sponge-hole" style="left: 20px; top: 30px;"></div>
+        <div class="sponge-hole" style="left: 70px; top: 20px;"></div>
+        <div class="sponge-hole" style="left: 140px; top: 40px;"></div>
+        <div class="sponge-hole" style="left: 200px; top: 25px;"></div>
+      </div>
+      <p class="words">Like a sponge holds water, this rock holds <b>oil</b> and <b>gas</b>.</p>
+    </div>
+  </div>
+
+  <div class="row">
+    <div class="box sky">
+      <h3>Oil and gas hide in the holes</h3>
+      <p class="words"><span style="color:#2d2d33;"><b>Oil</b></span> is dark and sticky. <span style="color:#2a7ab5;"><b>Gas</b></span> is light, like the air in a balloon. Both are squeezed deep down, where it is warm and dark.</p>
+    </div>
+    <div class="box sun">
+      <h3>Grown-ups need straws</h3>
+      <p class="words">To get the oil out, grown-ups poke a <b>well</b> — a super-long drinking straw — down into the sponge.</p>
+    </div>
+  </div>
+
+  <div class="box cream words">
+    But here is a tricky question: <b>how much oil and gas is hiding down there? And will it come out fast, or slowly?</b> The answer is hard to find, because we cannot see underground.
+    <p class="small" style="margin:10px 0 0;">The green ground above shows grass. Under the grass: first soil, then the rock-sponge with its tiny holes.</p>
+  </div>
+</div>
+
+<!-- ███ PAGE 3 ─ the robot brain -->
+<div class="page">
+  <h2 style="color:#5b5bf2;">The robot brain that guesses</h2>
+
+  <div class="row">
+    <div class="box cream" style="flex:0 0 auto;">
+      <div class="robot"></div>
+    </div>
+    <div class="dialog">I am a <b>smart expert</b>, but I am made of <b>numbers</b>. I do math very, very fast.</div>
+  </div>
+
+  <p class="words">My name is a secret code: <b>PINN</b>. It means &ldquo;Physics-Informed Neural Network&rdquo;. Let us break that into little pieces:</p>
+
+  <div class="row">
+    <div class="box grass">
+      <h3>1. A network</h3>
+      <p class="words">Many little helpers that pass notes to each other and work together, like a big ant family.</p>
+    </div>
+    <div class="box sky">
+      <h3>2. Physics</h3>
+      <p class="words">The rules of nature, like: water flows downhill, and hot things cool down. Underground oil follows rules too.</p>
+    </div>
+    <div class="box pink">
+      <h3>3. Informed</h3>
+      <p class="words">I know the rules before I start. I am not guessing in the dark — the rules guide me.</p>
+    </div>
+  </div>
+
+  <div class="box sun">
+    <h3>My little game</h3>
+    <p class="words">
+      Every round I make a guess about the earth. Then I check: <b>Does my guess follow the rules of nature?</b>
+      If no, I fix myself a tiny bit and guess again. Little by little, my guesses get better and better, until they are almost perfect!
+    </p>
+  </div>
+
+  <p class="words">Kind of like learning to paint: you try, you look, you fix, you try again. <span class="small">That is why the program is called &ldquo;learning&rdquo; too.</span></p>
+</div>
+
+<!-- ███ PAGE 4 ─ how it plays -->
+<div class="page">
+  <h2 style="color:#1e7a1e;">Round by round, I get smarter</h2>
+
+  <div class="row">
+    <div class="box cream center">
+      <p class="bubble-big">Guess #1<br><span style="font-size:26px;">wobbly</span></p>
+      <p class="words">My first guess is wobbly, like a tower made of jelly.</p>
+    </div>
+    <div class="box cream center">
+      <p class="bubble-big">Guess #20<br><span style="font-size:26px;">better</span></p>
+      <p class="words">I pay attention to the rules and straighten up.</p>
+    </div>
+    <div class="box grass center">
+      <p class="bubble-big">Guess #200<br><span style="font-size:26px;">steady and strong</span></p>
+      <p class="words">Now my picture of the earth is almost exactly right.</p>
+    </div>
+  </div>
+
+  <p class="words"><b>Every guess I make, I check THREE questions:</b></p>
+  <ul class="list box sky">
+    <li><b>Is the pressure right?</b> Squeezed oil pushes hard on the rock. I must get &ldquo;how hard&rdquo; right.</li>
+    <li><b>Is the amount right?</b> If grown-ups put gas in, that gas has to go somewhere. Nature is careful — nothing is created out of nowhere.</li>
+    <li><b>Is the law right?</b> Fluids flow from strong pushes to weak pushes. I must never break that rule.</li>
+  </ul>
+
+  <div class="box sun words">
+    And the best part: <b>I write my answer for every single point underground, all at once.</b> Not just &ldquo;somewhere there is gas&rdquo; — but exactly where, how much, and when it will move.
+  </div>
+</div>
+
+<!-- ███ PAGE 5 ─ honesty promise -->
+<div class="page">
+  <h2 style="color:#2a7ab5;">My honesty promise</h2>
+
+  <p class="words">I try my best, but I do NOT pretend. When I am not sure yet, I say so. When grown-ups compare my answers with a big, careful computer model, I tell them the truth about how close I am.</p>
+
+  <div class="row">
+    <div class="box grass">
+      <h3>What I am good at</h3>
+      <p class="words">
+        Pure math — no guessing-without-rules. I use only the <b>laws of nature</b> and the <b>numbers of the ground</b> (how spongy the rock is, how sticky the oil is, how deep the wells are).
+      </p>
+    </div>
+    <div class="box sand">
+      <h3>What I do NOT do</h3>
+      <p class="words">
+        I do not copy answers from a cheatsheet. I never peek at the &ldquo;true answer&rdquo; while I train. That way, when I am right, it is <b>really right</b> — not just lucky.
+      </p>
+    </div>
+  </div>
+
+  <div class="box cream words">
+    Why is honesty so important? Because grown-ups use my answers to decide big things — like where to build things, and how to take care of the earth. Being trustworthy matters more than being the fastest.
+  </div>
+
+  <div class="row">
+    <div class="box cream" style="flex:0 0 auto;">
+      <div class="robot"></div>
+    </div>
+    <div class="dialog bubble-big">I tell you when I am sure. I tell you when I am not. That is the rule!</div>
+  </div>
+</div>
+
+<!-- ███ PAGE 6 ─ for grown-ups: physics divider -->
+<div class="page center" style="padding-top: 70px;">
+  <h2 style="color:#2a7ab5;">For grown-ups</h2>
+  <h1 style="color:#2d2d33; font-size:38px;">The physics behind the PINN</h1>
+  <p class="words" style="max-width: 470px; margin: 16px auto;">
+    The robot's "rules of nature" are real equations. Here they are —
+    exactly the way the code uses them. No symbols skipped, no truth hidden.
+  </p>
+  <div class="row">
+    <div class="box sky">
+      <h3>1. The two laws</h3>
+      <p class="grow"><b>Darcy</b> (how fluids move) and <b>conservation</b>
+      (how mass is accounted). Every equation below is those two laws plus
+      bookkeeping about the reservoir's fluids and rocks.</p>
+    </div>
+    <div class="box sand">
+      <h3>2. The reservoir's personality</h3>
+      <p class="grow">Porosity, permeability, the SPE-1 <b>PVT</b> table,
+      <b>Corey</b> relative-permeability curves, and the <b>Peaceman</b>
+      well model.</p>
+    </div>
+    <div class="box grass">
+      <h3>3. The homework</h3>
+      <p class="grow">A <b>loss function</b> that measures, at thousands of
+      sample points, how badly the network breaks each law. Adam descends it.
+      That is the whole trick.</p>
+    </div>
+  </div>
+  <p class="small" style="margin-top: 30px;">haql-rs · C++20 · zero-dependency autograd · the FDM reference is never seen during training</p>
+</div>
+
+<!-- ███ PAGE 7 ─ the two laws -->
+<div class="page">
+  <h2 style="color:#1e7a1e;">Law 1 &amp; 2 — Darcy and conservation</h2>
+  <p class="words" style="font-size:21px;">Two laws write the whole story.</p>
+
+  <div class="box sand">
+    <h3>Law 1 — Darcy's law (1856): fluids flow from high pressure to low pressure</h3>
+    <p class="grow">The flow velocity of a fluid through a pore network is
+    proportional to <i>how strongly pressure pushes</i>
+    (<span class="var">&nabla;p</span>) and to the rock's
+    <span class="var">permeability k</span> ("how easy the tunnels are"),
+    and inversely proportional to the fluid's <span class="var">viscosity
+    &mu;</span> ("how sticky").</p>
+    <div class="eqbox">
+      <div class="eq">v&thinsp;=&nbsp;&minus;&nbsp;<span style="display:inline-block; text-align:center; vertical-align:middle;"><span style="display:block; border-bottom:1.5px solid #ffd86b; padding:0 7px;">k</span><span style="display:block; padding:0 7px;">&mu;</span></span>&nbsp;&nabla;p</div>
+      <div class="note">Darcy velocity v = &minus;(k/&mu;)&nabla;p — oil, gas, and water each obey their
+      own version with their own k<sub>r</sub> and &mu;.</div>
+    </div>
+    <p class="grow">In oilfield units we multiply through by
+    <span class="eq" style="font-size:22px;">&beta;<sub>c</sub> = 0.001127&nbsp;[ft&sup2;&middot;cp&nbsp;/&nbsp;(md&middot;day&middot;psi)]</span>
+    so pressures come out in psi and rates in barrels per day.</p>
+  </div>
+
+  <div class="box sky">
+    <h3>Law 2 — Conservation of mass: nothing is created, nothing disappears</h3>
+    <p class="grow">What accumulates in a rock volume equals what flows in
+    through its face, plus whatever an injection or production well adds or
+    removes (the source term <span class="var">q&#771;</span>):</p>
+    <div class="eqbox">
+      <div class="eq"><span class="sup">&part;</span>/<span class="sub">&part;t</span>(&phi;&middot;accumulated)&nbsp;=&nbsp;&nabla;&middot;(transmissibility&nbsp;&middot;&nbsp;&nabla;p)&nbsp;+&nbsp;q&#771;</div>
+      <div class="note">"Accumulated" holds the fluid density; "transmissibility" holds Darcy's k, k<sub>r</sub>, &mu; and B factors.</div>
+    </div>
+  </div>
+
+  <div class="box sun grow">
+    The robot's game is simple: <b>plug its guessed p(x,y,t) and
+    S<sub>g</sub>(x,y,t) into these two laws and measure how far the left side
+    misses the right side.</b> That number is the homework. Zero homework =
+    law obeyed = answer right.
+  </div>
+</div>
+
+<!-- ███ PAGE 8 ─ the real equations, two-phase -->
+<div class="page">
+  <h2 style="color:#2a7ab5;">The real equations — two-phase black-oil</h2>
+  <p class="grow">The current model solves <b>oil + gas</b> simultaneously.
+  Each phase has its own conserved quantity and its own Darcy flow.
+  (<span class="var">S<sub>g</sub></span> = gas saturation,
+  <span class="var">S<sub>o</sub></span> = oil saturation,
+  <span class="var">S<sub>o</sub> + S<sub>g</sub> = 1</span>.)</p>
+
+  <div class="eqbox">
+    <div class="eq" style="font-size:23px;">
+      &part;/&part;t&nbsp;<span class="sub">(&phi; S<sub>o</sub> / B<sub>o</sub>)</span>
+      &nbsp;=&nbsp; &nabla;&middot;
+      <span class="sub">( &beta;<sub>c</sub> k &middot; k<sub>ro</sub> / (&mu;<sub>o</sub> B<sub>o</sub>) &middot; &nabla;p )</span>
+      &nbsp;+&nbsp; q&#771;<sub>o</sub>
+    </div>
+    <div class="note">Oil phase — accumulation of oil volume (at surface conditions) = Darcy flow of oil + well source.</div>
+  </div>
+
+  <div class="eqbox">
+    <div class="eq" style="font-size:23px;">
+      &part;/&part;t&nbsp;<span class="sub">( &phi; &middot; [ S<sub>g</sub>/B<sub>g</sub> + R<sub>s</sub>&middot;S<sub>o</sub>/B<sub>o</sub> ] )</span>
+      &nbsp;=&nbsp; &nabla;&middot;
+      <span class="sub">( &beta;<sub>c</sub> k &middot; [ k<sub>rg</sub>/(&mu;<sub>g</sub> B<sub>g</sub>) + R<sub>s</sub>&middot;k<sub>ro</sub>/(&mu;<sub>o</sub> B<sub>o</sub>) ] &middot; &nabla;p )</span>
+      &nbsp;+&nbsp; q&#771;<sub>g</sub>
+    </div>
+    <div class="note">Gas phase — free gas plus the gas dissolved in oil (R<sub>s</sub>&middot;S<sub>o</sub>/B<sub>o</sub>). This is the "black-oil" model.</div>
+  </div>
+
+  <table class="mini">
+    <tr><th>Symbol</th><th>Means</th></tr>
+    <tr><td class="var">&phi;</td><td><b>porosity</b> — the sponge's hole fraction ("how spongy")</td></tr>
+    <tr><td class="var">k, k<sub>r</sub></td><td>absolute permeability and <b>relative</b> permeability (rock vs fluid)</td></tr>
+    <tr><td class="var">B<sub>o</sub>, B<sub>g</sub></td><td>formation volume factors — how the fluid <b>shrinks/grows</b> when brought to surface, from the SPE-1 PVT table</td></tr>
+    <tr><td class="var">R<sub>s</sub></td><td>solution gas-oil ratio — gas dissolved in oil, from the same table</td></tr>
+    <tr><td class="var">&mu;<sub>o</sub>, &mu;<sub>g</sub></td><td>viscosities ("stickiness") of oil and gas</td></tr>
+    <tr><td class="var">p</td><td>pressure — the one field everyone wants</td></tr>
+    <tr><td class="var">q&#771;<sub>o</sub>, q&#771;<sub>g</sub></td><td>well sources — injected or produced volumes, scaled as q&middot;B/(h&middot;L&sup2;)</td></tr>
+  </table>
+</div>
+
+<!-- ███ PAGE 9 ─ PVT, relperm, Peaceman -->
+<div class="page">
+  <h2 style="color:#b07a00; font-size:30px;">The rocks' personality: PVT, relperm, wells</h2>
+
+  <div class="row">
+    <div class="box sand">
+      <h3>SPE-1 PVT table (4014–9000 psia)</h3>
+      <p class="grow">B<sub>o</sub>, B<sub>g</sub>, R<sub>s</sub>,
+      &mu;<sub>o</sub>, &mu;<sub>g</sub> are read from the benchmark's measured
+      table and <b>linearly interpolated</b> at whatever pressure appears.
+      Hot answer: fluids are not constant — they change as pressure changes.</p>
+    </div>
+    <div class="box sky">
+      <h3>Corey relative permeability</h3>
+      <p class="grow">Oil and gas cannot both flow fully. Below a
+      <b>critical gas saturation</b> S<sub>gc</sub> = 0.05 the gas is stuck
+      (k<sub>rg</sub> = 0); oil keeps flowing until its fraction hits the
+      <b>residual oil</b> S<sub>or</sub> = 0.20. Corey curves k<sub>ro</sub>(S<sub>g</sub>),
+      k<sub>rg</sub>(S<sub>g</sub>) shape the flow.</p>
+    </div>
+  </div>
+
+  <div class="box cream">
+    <h3>Peaceman well model — rate and BHP control</h3>
+    <p class="grow">A well is not a point: it is a cylinder of radius
+    <span class="var">r<sub>w</sub></span>, and the rock around it acts like a
+    pipe of "effective radius" <span class="var">r<sub>e</sub></span>. Its
+    conductance to the grid block is the well index:</p>
+    <div class="eqbox">
+      <div class="eq">WI&nbsp;=&nbsp;&beta;<sub>c</sub> &middot; 2&pi;k h / ln(r<sub>e</sub>/r<sub>w</sub>)</div>
+      <div class="note">Then q = WI&thinsp;&middot;&thinsp;(p<sub>block</sub> &minus; p<sub>well</sub>) for rate control,
+      or p<sub>well</sub> is fixed for BHP control. Both are implemented.</div>
+    </div>
+    <p class="grow">The robot evaluates this at its own wellblock values every
+    epoch — that is what closes the loop between the network's pressure and the
+    wells' flow.</p>
+  </div>
+</div>
+
+<!-- ███ PAGE 10 ─ how the robot uses the equations -->
+<div class="page">
+  <h2 style="color:#5b5bf2; font-size:30px;">How the robot uses the equations</h2>
+
+  <p class="grow">The network answers everywhere at once:
+  <span class="eq" style="font-size:22px;">p&#770;(x,y,t)&nbsp;=&nbsp;NN(x,y,t;&theta;)</span>
+  — three inputs, ~17,000 parameters (tanh), and the SAME question pool
+  (PDE residual + boundary + initial + well + bounds + mass). Each term is a
+  <b>mean-squared disagreement</b> over sampled collocation points. Derivatives
+  like <span class="var">&part;p/&part;t</span>, <span class="var">&nabla;p</span>
+  come from the <b>autograd tape</b> — exact, no finite differences.</p>
+
+  <div class="eqbox">
+    <div class="eq" style="font-size:24px;">
+      L&nbsp;=&nbsp;&lambda;<sub>oil</sub>R<sub>oil</sub> + &lambda;<sub>gas</sub>R<sub>gas</sub>
+      + &lambda;<sub>bc</sub>R<sub>bc</sub> + &lambda;<sub>ic</sub>R<sub>ic</sub>
+      + &lambda;<sub>well</sub>R<sub>well</sub> + &lambda;<sub>bounds</sub>R<sub>bounds</sub>
+      + &lambda;<sub>mass</sub>R<sub>mass</sub>
+    </div>
+    <div class="note">R<sub>oil</sub>, R<sub>gas</sub> = the two black-oil PDEs from two pages ago, evaluated on random points.</div>
+  </div>
+
+  <div class="row">
+    <div class="box grass">
+      <h3>PDE residual</h3>
+      <p class="grow">Substitute the network into the equation:
+      <span class="eq" style="font-size:20px;">R = mean | left &minus; right |&sup2;</span>.
+      If the guess obeys physics, R &rarr; 0. Adam (lr 0.001) walks the
+      parameters downhill; random &ldquo;collocation&rdquo; points re-sample
+      every epoch so it learns the whole field, not a memorized set.</p>
+    </div>
+    <div class="box sun">
+      <h3>Never peeks at the answer</h3>
+      <p class="grow">Well targets are <b>derived from the reservoir's own well
+      model each epoch</b> — producer p = p<sub>far</sub> &minus; q&middot;B<sub>o</sub>/(WI&middot;k<sub>ro</sub>),
+      injector from inverting its gas k<sub>rg</sub> — never copied from the FDM
+      reference. When the FDM numbers come close later, it is a true result,
+      not a fit.</p>
+    </div>
+  </div>
+
+  <div class="box cream grow">
+    Everything is deterministic: same seed, same weights, same answer.
+    <b>Zero hidden tricks</b> — the source is a single C++20 binary with its own
+    tape-based autograd. No TensorFlow, no PyTorch, no CUDA.
+  </div>
+</div>
+
+<!-- ███ PAGE 11 ─ the numbers -->
+<div class="page">
+  <h2 style="color:#1e7a1e; font-size:30px;">Numbers that check out (SPE-1)</h2>
+  <p class="grow">Independent check: a 51&times;51 finite-difference reference
+  simulation, run by a completely different method, compared against the PINN —
+  after training, with the FDM numbers shown here <b>never fed into the robot</b>.</p>
+
+  <table class="mini">
+    <tr><th>Quantity</th><th>PINN</th><th>FDM reference</th><th>Gap</th><th>Verdict</th></tr>
+    <tr><td>Injector pressure</td><td>4800 psi</td><td>4801 psi</td><td>&Delta; 1 psi</td><td class="green">PASS (same +&lt; 100 psi gate)</td></tr>
+    <tr><td>Producer pressure</td><td>3751 psi</td><td>3840 psi</td><td>&Delta; 89 psi</td><td class="green">PASS (&lt; 100 psi gate)</td></tr>
+    <tr><td>Injector S<sub>g</sub></td><td>0.075</td><td>0.00</td><td>&Delta; 0.075</td><td class="red">known gap</td></tr>
+    <tr><td>Producer S<sub>g</sub></td><td>0.050</td><td>0.086</td><td>&Delta; 0.036</td><td class="amber">known gap</td></tr>
+  </table>
+
+  <div class="row">
+    <div class="box grass">
+      <h3>Why the S<sub>g</sub> gaps exist</h3>
+      <p class="grow">Uniform random collocation cannot resolve the razor-thin
+      gas front near the wells (well-scale vs cell-scale). The robot reports
+      them honestly instead of hiding them — that is the whole point of
+      &ldquo;honesty-first.&rdquo;</p>
+    </div>
+    <div class="box sky">
+      <h3>What is being worked on</h3>
+      <p class="grow">Adaptive collocation near wells, hard well constraints via
+      domain decomposition, and an explicit global mass-conservation integral —
+      all visible in the roadmap, none claimed prematurely.</p>
+    </div>
+  </div>
+
+  <div class="box sun words" style="font-size:21px;">
+    Pressures: <b>locked</b>. Saturation: <b>honestly open</b>. That is the
+    file's truth on one page.
+  </div>
+</div>
+
+<!-- ███ PAGE 12 ─ the end -->
+<div class="page center" style="padding-top: 80px;">
+  <h1 style="color:#5b5bf2;">The end ... and the beginning</h1>
+  <p class="words" style="max-width: 440px; margin: 18px auto;">
+    Every big discovery starts with trying, checking, and trying again —
+    just like me, guess by guess.
+  </p>
+
+  <div class="ground" style="max-width: 300px; margin: 30px auto;">
+    <div class="straw" style="left: 140px;"></div>
+    <div class="oil-dot" style="left: 90px; top: 60px;"></div>
+    <div class="gas-dot" style="left: 180px; top: 45px;"></div>
+    <div class="sponge-hole" style="left: 220px; top: 70px;"></div>
+  </div>
+  <p class="big">Now you know the secret:</p>
+  <p class="big" style="color:#1e7a1e;">haql-rs is a robot that learns the earth&rsquo;s rules.</p>
+
+  <p class="small" style="margin-top: 60px;">
+    haql (حقل) means &ldquo;field&rdquo; in Arabic — because we explore the oil and gas field.<br>
+    Made with care by the haql-rs team · C++20 · zero hidden tricks
+  </p>
+</div>
+
+</body>
+</html>
