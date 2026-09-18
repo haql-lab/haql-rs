@@ -465,6 +465,89 @@ void TwoPhasePINNSolver3D::train(
       return model_->forward_raw(xp, yp, zp, tp);
     };
 
+    // ── Physics-derived well prior (3D): re-anchor the IDW constraints ──
+    // Port of the 2D fix (pinn2p.cpp). The IDW anchors must come from the
+    // reservoir's own well model (geometry/PVT/relperm + rates) — NOT from
+    // the NN's wellblock values or from memorized FDM target constants. The
+    // producer sits at the far-field reference minus the Darcy drawdown (fluid
+    // properties fixed at p_i so the anchor cannot ratchet), the injector at
+    // far-field plus its gas build-up; Sg anchors are the connate gas (producer)
+    // and the invert-krg saturation that transmits the injected rate at a fixed
+    // 0.1·p_i pressurization drawdown (injector). All anchor inputs are held
+    // fixed within an epoch, so constrain_p_3d/constrain_s_3d stay a pure
+    // projection and can never leak FDM reference values into training.
+    if (use_idw_constraint_ && use_physics_well_prior_) {
+      const Real t_mid = 0.5 * (t_min + t_max);
+      const auto& pm = reservoir_.peaceman();
+      const Real p_i = reservoir_.p_i();
+      const Real p_far = p_i;
+
+      auto [pp, sp] = nn_fn(reservoir_.producer_well().x,
+                            reservoir_.producer_well().y,
+                            reservoir_.producer_well().z, t_mid);
+      auto [pi, si] = nn_fn(reservoir_.injector_well().x,
+                            reservoir_.injector_well().y,
+                            reservoir_.injector_well().z, t_mid);
+
+      Real p_prod_dim = p_far;
+      if (reservoir_.producer_well().control == WellControl3D::RATE) {
+        Real q_RB = reservoir_.producer_well().rate * reservoir_.Bo(1.0);
+        Real kro_a = reservoir_.kro(reservoir_.S_gc());
+        if (kro_a < 0.5) kro_a = 0.5;
+        Real WI_o = pm.WI_base * (kro_a / reservoir_.muo(1.0));
+        if (WI_o > 1e-12) p_prod_dim = p_far - q_RB / WI_o;
+      }
+
+      Real p_inj_dim = p_far;
+      if (reservoir_.injector_well().rate > 0.0) {
+        Real q_g_RB = reservoir_.injector_well().rate * 1000.0
+                    * reservoir_.Bg(pi);
+        Real WI_g = pm.WI_base * (reservoir_.krg(si)
+                    / (reservoir_.mug(pi) * reservoir_.Bg(pi)));
+        if (WI_g > 1e-12) p_inj_dim = p_far + q_g_RB / WI_g;
+      }
+
+      const Real p_lo = 0.1 * p_i, p_hi = 3.0 * p_i;
+      p_prod_dim = std::max(p_lo, std::min(p_hi, p_prod_dim));
+      p_inj_dim  = std::max(p_lo, std::min(p_hi, p_inj_dim));
+
+      const Real sgc = reservoir_.S_gc();
+      const Real sor = reservoir_.S_or();
+      const Real sg_max_mob = 1.0 - sor - sgc;
+
+      sg_prod_target_ = sgc;
+
+      Real sg_inj = sgc;
+      if (reservoir_.injector_well().rate > 0.0) {
+        const Real q_g_RB = reservoir_.injector_well().rate * 1000.0
+                          * reservoir_.Bg(pi);
+        const Real mu_g = reservoir_.mug(pi);
+        const Real B_g  = reservoir_.Bg(pi);
+        const Real WI_b = pm.WI_base;
+        const Real dp_ref = 0.1 * p_i;
+        if (WI_b > 1e-12 && dp_ref > 1e-9 && q_g_RB > 0.0) {
+          const Real krg_need =
+              std::min(q_g_RB * mu_g * B_g / (WI_b * dp_ref),
+                       reservoir_.krg(1.0) * 0.999);
+          if (krg_need > 1e-12) {
+            Real lo = 0.0, hi = 1.0;
+            for (int it = 0; it < 48; ++it) {
+              const Real mid = 0.5 * (lo + hi);
+              if (reservoir_.krg(mid) < krg_need) lo = mid;
+              else                                hi = mid;
+            }
+            sg_inj = 0.5 * (lo + hi);
+          }
+        }
+      }
+      sg_inj_target_ = std::max(sgc, std::min(sgc + sg_max_mob, sg_inj));
+
+      p_prod_target_ = p_prod_dim;
+      p_inj_target_  = p_inj_dim;
+
+      reservoir_.update_well_state(pp, sp, pi, si);
+    }
+
     // ── Update well-block state for Peaceman coupling ──
     if (!use_idw_constraint_) {
       Real t_mid = 0.5 * (t_min + t_max);

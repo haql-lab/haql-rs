@@ -79,6 +79,9 @@ public:
   }
 
   void set_idw_enabled(bool en) noexcept { use_idw_constraint_ = en; }
+  void set_physics_well_prior(bool en) noexcept {
+    use_physics_well_prior_ = en;
+  }
   void set_mass_conservation(Real lambda) noexcept {
     lambda_mass_conservation_ = lambda;
   }
@@ -140,6 +143,7 @@ private:
   Real well_weight_sigma_{0.05};
 
   bool use_idw_constraint_{false};
+  bool use_physics_well_prior_{false};
   Real lambda_mass_conservation_{0.0};
 
   Real p_inj_target_{4801.0};

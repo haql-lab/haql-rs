@@ -406,7 +406,11 @@ int main(int argc, char* argv[]) {
   solver.set_sigma_curriculum(0.15, 0.06, 0.12, 0.06);
   solver.set_well_weight(50.0, 0.12);
   solver.set_idw_enabled(true);
-  solver.set_well_targets(p_inj_fdm, p_prod_fdm, sg_inj_fdm, sg_prod_fdm);
+  // Honest port of the 2D fix: the IDW anchors are derived each epoch from the
+  // reservoir's own well model (p_far=p_i ± q/WI, Sgc producer anchor,
+  // invert-krg injector anchor). The FDM well values printed above remain the
+  // independent benchmark measured after training — never fed into the solver.
+  solver.set_physics_well_prior(true);
   solver.set_mass_conservation(0.1);
   solver.set_cosine_decay(0.01);
   solver.set_max_rar_points(300);
@@ -494,9 +498,11 @@ int main(int argc, char* argv[]) {
   }
 
   std::cout << "\n══════════════════════════════════════════════════\n"
-            << "  NOTE: First 3D SPE-1 benchmark. PINN uses\n"
+            << "  NOTE: 3D SPE-1 benchmark. PINN uses\n"
             << "  4D collocation (x,y,z,t) with 3-layer z-stratification.\n"
-            << "  IDW hard constraints pin well targets to FDM values.\n"
+            << "  IDW anchors are physics-derived each epoch from the\n"
+            << "  reservoir's own well model (no FDM targets in training);\n"
+            << "  the FDM columns remain the independent reference.\n"
             << "══════════════════════════════════════════════════\n";
 
   return 0;

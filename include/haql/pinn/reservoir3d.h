@@ -102,6 +102,8 @@ public:
   Real mug(Real p) const { return pvt_.mug(p * p_i_); }
   Real kro(Real Sg) const { return relperm_.kro(Sg); }
   Real krg(Real Sg) const { return relperm_.krg(Sg); }
+  Real S_gc() const noexcept { return relperm_.S_gc(); }
+  Real S_or() const noexcept { return relperm_.S_or(); }
 
   /// Initial pressure (psi).
   Real p_i() const noexcept { return p_i_; }
