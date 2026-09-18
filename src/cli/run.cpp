@@ -149,26 +149,40 @@ int cmd_run(const ParsedArgs& args_in) {
   solver.set_well_pde_collocation(static_cast<Index>(args.well_pde));
   solver.set_t_max(args.t_max);
   solver.set_adaptive_collocation(0.60, 0.030);
+  solver.set_well_cluster_collocation(0.30, 0.15); // hard per-well disk minimum
   solver.set_sigma_curriculum(0.15, 0.06);
   solver.set_well_weight(args.weight_well, 0.12);
   solver.set_emit_ledger(args.emit_ledger);
-  // IDW hard-output constraints pin well pressures/saturations to FDM targets
-  // Honesty: default ON = circular (told the answer). Use --disable-idw for physics-only (currently diverges).
+  // IDW hard-output constraints pin well block values. Default: the IDW
+  // anchors are derived each epoch from the reservoir's own well model
+  // (physics-derived well prior) — the FDM reference is never told to the
+  // solver, so the benchmark stays honest. An explicit --target-* pins the
+  // well to a user-supplied value instead (legacy override).
   if (!args.disable_idw) {
     solver.set_idw_enabled(true);
-    double t_inj = args.target_inj_psi > 0 ? args.target_inj_psi : 4801.0;
-    double t_prod = args.target_prod_psi > 0 ? args.target_prod_psi : 3840.0;
-    double t_sg = args.target_sg > 0 ? args.target_sg : 0.086;
-    solver.set_well_targets(t_inj, t_prod, 0.0, t_sg);
-    solver.set_mass_conservation(0.1);
-    if (!args.quiet) {
-      std::cout << "[honesty] IDW hard constraints ON: wells pinned to FDM targets ("
-                << t_inj << "/" << t_prod << " psi Sg=" << t_sg
-                << "). Physics-only: add --disable-idw (currently diverges, see README).\n";
+    bool explicit_target =
+      (args.target_inj_psi > 0 || args.target_prod_psi > 0 || args.target_sg > 0);
+    if (explicit_target) {
+      double t_inj = args.target_inj_psi > 0 ? args.target_inj_psi : 4801.0;
+      double t_prod = args.target_prod_psi > 0 ? args.target_prod_psi : 3840.0;
+      double t_sg = args.target_sg > 0 ? args.target_sg : 0.086;
+      solver.set_well_targets(t_inj, t_prod, 0.0, t_sg);
+      if (!args.quiet) {
+        std::cout << "[well-constraint] wells pinned to user-supplied targets ("
+                  << t_inj << "/" << t_prod << " psi Sg=" << t_sg << ").\n";
+      }
+    } else {
+      solver.set_physics_well_prior(true);
+      if (!args.quiet) {
+        std::cout << "[well-constraint] wells anchored to the reservoir's own well model "
+                     "(physics-derived prior, no FDM targets). "
+                     "Pass --target-* to pin manually.\n";
+      }
     }
+    solver.set_mass_conservation(0.1);
   } else {
     if (!args.quiet) {
-      std::cout << "[honesty] Physics-only mode (--disable-idw): IDW OFF, solving PDEs without FDM targets.\n";
+      std::cout << "[honesty] Physics-only mode (--disable-idw): IDW OFF, solving PDEs without well constraints.\n";
     }
   }
   if (args.cosine_decay) solver.set_cosine_decay(0.01);

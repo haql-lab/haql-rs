@@ -508,7 +508,8 @@ Index n_rar = static_cast<Index>(rar_points_.size());
       colloc = sampler_.sample_with_well_refinement(
         n_total_interior, n_boundary, n_initial,
         0.0, 1.0, 0.0, 1.0, t_min, t_max,
-        well_xy, cluster_ratio_, cluster_sigma_);
+        well_xy, cluster_ratio_, cluster_sigma_,
+        well_cluster_frac_, well_cluster_radius_);
     } else {
       colloc.interior = sampler_.sample_rar(
         n_total_interior, [&](Real x, Real y, Real t) -> Real {
@@ -656,6 +657,121 @@ Index n_rar = static_cast<Index>(rar_points_.size());
           gnorm_well += gp*gp + gs*gs;
         }
       }
+    }
+
+    // ── Physics-derived well prior (IDW + physics prior) ─────────────
+    // Re-anchor the IDW hard constraints each epoch to the reservoir's own
+    // well model instead of memorized finite-difference targets. The wellblock
+    // pressure sits around the far-field reference (fixed = reservoir initial
+    // pressure: in a closed SPE-1 quadrant the far field is unchanged to
+    // first order at 100 days — FDM corroborates injector ≈ p_i + O(1 psi))
+    // offset by the Darcy drawdown Δp = q_RB / WI computed from the NN's
+    // current wellblock state and the reservoir PVT/relperm. The reference is
+    // intentionally fixed (never read back from the NN field) so the anchors
+    // are a stable, benchmark-independent boundary condition: reading p_far
+    // from the evolving NN creates a ratchet that inflates the whole field.
+    // Anchors are constant within an epoch (no added gradients) and are
+    // consumed by constrain_p/constrain_s later in the same epoch, so the
+    // constraint is a pure projection of the reservoir well model and can
+    // never leak the FDM reference into training.
+    if (use_idw_constraint_ && use_physics_well_prior_) {
+      const Real t_mid = 0.5 * (t_min + t_max);
+      const auto& pm = reservoir_.peaceman();
+      const Real p_i = reservoir_.p_i();
+      const Real p_far = p_i;
+
+      // NN wellblock states (raw → hard-IC adjusted, same as predict()).
+      Real dp1, ds1, dp2, ds2;
+      auto [pp_raw, sp_raw] = nn_fn(reservoir_.producer_well().x,
+                                    reservoir_.producer_well().y, t_mid);
+      auto [pp, sp] = hard_ic_adjust(pp_raw, sp_raw, t_mid, dp1, ds1);
+      auto [pi_raw, si_raw] = nn_fn(reservoir_.injector_well().x,
+                                    reservoir_.injector_well().y, t_mid);
+      auto [pi, si] = hard_ic_adjust(pi_raw, si_raw, t_mid, dp2, ds2);
+
+      // Producer (rate control): upward-depletion drawdown p = p_far - q/WI.
+      // Fluid properties are taken at the FIXED reference pressure p_i, not
+      // read back from the evolving NN wellblock: looking up Bo/muo at the
+      // NN's own block pressure creates a ratchet — once the IDW pulls the
+      // block down, the deeper pressure raises muo/Bo and the recomputed
+      // anchor demands an even deeper drawdown next epoch (observed 3876→3566
+      // drift after the Sg-anchor fix). p_i is the initial reservoir pressure,
+      // a benchmark-independent boundary condition just like p_far = p_i.
+      Real p_prod_dim = p_far;
+      if (reservoir_.producer_well().control == WellControl::RATE) {
+        Real q_RB = reservoir_.producer_well().rate * reservoir_.Bo(1.0);
+        // Wellblock gas sits at the connate anchor (rock property): oil
+        // mobility is the endpoint value kro(Sgc) = k_ro_max. Floor retained
+        // as a guard against a spurious early-train wellblock Sg.
+        Real kro_a = reservoir_.kro(reservoir_.S_gc());
+        if (kro_a < 0.5) kro_a = 0.5;
+        Real WI_o = pm.WI_base * (kro_a / reservoir_.muo(1.0));
+        if (WI_o > 1e-12) p_prod_dim = p_far - q_RB / WI_o;
+      }
+
+      // Injector (gas rate): pressurization build-up p = p_far + q/WI.
+      Real p_inj_dim = p_far;
+      if (reservoir_.injector_well().rate > 0.0) {
+        Real q_g_RB = reservoir_.injector_well().rate * 1000.0 * reservoir_.Bg(pi);
+        Real WI_g = pm.WI_base * (reservoir_.krg(si)
+                                  / (reservoir_.mug(pi) * reservoir_.Bg(pi)));
+        if (WI_g > 1e-12) p_inj_dim = p_far + q_g_RB / WI_g;
+      }
+
+      // Physical clamps so a pathological early wellblock cannot feed the IDW.
+      const Real p_lo = 0.1 * p_i, p_hi = 3.0 * p_i;
+      p_prod_dim = std::max(p_lo, std::min(p_hi, p_prod_dim));
+      p_inj_dim  = std::max(p_lo, std::min(p_hi, p_inj_dim));
+
+      // Sg well anchors are independent physical references — NOT the NN's
+      // own wellblock values. Pinning Sg to its own prediction ("identity
+      // pinning") gives constrain_s zero authority: the wellblock Sg then
+      // drifts to a self-consistent but nonphysical ~0.8 and the wide IDW
+      // footprint paints that value over the surrounding field. Producer sits
+      // at connate gas Sgc until gas-breakthrough (rock property, leak-free);
+      // the injector sits at the saturation that transmits the injected gas
+      // through the Peaceman/Corey model at a fixed reference drawdown.
+      const Real sgc = reservoir_.S_gc();
+      const Real sor = reservoir_.S_or();
+      const Real sg_max_mob = 1.0 - sor - sgc;
+
+      // Producer: pre-breakthrough wellblock is at connate gas.
+      sg_prod_target_ = sgc;
+
+      // Injector: invert krg(Sg) (monotone in [Sgc, 1-Sor]) for the rate that
+      // the rock must pass at a fixed pressurization drawdown of 0.1·p_i.
+      // Uses only reservoir geometry/PVT/relperm + well rate — no FDM, and
+      // independent of the NN wellblock Sg (non-circular).
+      Real sg_inj = sgc;
+      if (reservoir_.injector_well().rate > 0.0) {
+        const Real q_g_RB = reservoir_.injector_well().rate * 1000.0
+                          * reservoir_.Bg(pi);
+        const Real mu_g = reservoir_.mug(pi);
+        const Real B_g  = reservoir_.Bg(pi);
+        const Real WI_b = pm.WI_base;
+        const Real dp_ref = 0.1 * p_i;
+        if (WI_b > 1e-12 && dp_ref > 1e-9 && q_g_RB > 0.0) {
+          const Real krg_need = std::min(q_g_RB * mu_g * B_g / (WI_b * dp_ref),
+                                         reservoir_.krg(1.0) * 0.999);
+          if (krg_need > 1e-12) {
+            Real lo = 0.0, hi = 1.0;
+            for (int it = 0; it < 48; ++it) {
+              const Real mid = 0.5 * (lo + hi);
+              if (reservoir_.krg(mid) < krg_need) lo = mid;
+              else                                hi = mid;
+            }
+            sg_inj = 0.5 * (lo + hi);
+          }
+        }
+      }
+      sg_inj_target_ = std::max(sgc, std::min(sgc + sg_max_mob, sg_inj));
+
+      p_prod_target_ = p_prod_dim;
+      p_inj_target_  = p_inj_dim;
+
+      // Keep the stored wellblock state fresh for the PDE well source
+      // (Bo/Bg/kro/krg lookups in eval_oil/gas_residual).
+      reservoir_.update_well_state(pp, sp, pi);
     }
 
     // ── PDE residual loss ───────────────────────────────────────────
@@ -1373,7 +1489,8 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         ? sampler_.sample_with_well_refinement(
             n_candidates, 0, 0,
             0.0, 1.0, 0.0, 1.0, t_min, t_max,
-            well_xy, cluster_ratio_, cluster_sigma_)
+            well_xy, cluster_ratio_, cluster_sigma_,
+            well_cluster_frac_, well_cluster_radius_)
         : sampler_.sample_2d(
             n_candidates, 0, 0,
             0.0, 1.0, 0.0, 1.0, t_min, t_max);

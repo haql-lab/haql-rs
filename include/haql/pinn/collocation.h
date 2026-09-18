@@ -38,14 +38,22 @@ public:
   /// half Gaussian-clustered and half inverse-square radial (p(r)∝1/r² on
   /// [1e-4,0.25]) to match the 1/L² Darcy source singularity q*Bo/(h·L²).
   /// Clustering is in (x,y) only; t is uniform.
+  /// If well_frac > 0, an additional guaranteed fraction of interior points is
+  /// drawn as uniform disks of radius well_radius around each well, so a hard
+  /// minimum of near-well coverage always exists (uniform random sampling
+  /// alone cannot resolve a localized well source). Behavior is identical to
+  /// the previous signature when well_frac == 0.
   /// @param wells  List of (x, y) well locations to refine near.
   /// @param cluster_ratio  Fraction of points to cluster near wells (0-1).
   /// @param cluster_sigma  Standard deviation of Gaussian clustering (in [0,1]).
+  /// @param well_frac  Guaranteed fraction of interior points inside well disks (0-1).
+  /// @param well_radius  Disk radius around each well (in [0,1]).
   CollocationSet sample_with_well_refinement(
     Index n_interior, Index n_boundary, Index n_initial,
     Real xmin, Real xmax, Real ymin, Real ymax, Real tmin, Real tmax,
     const std::vector<std::pair<Real,Real>>& wells,
-    Real cluster_ratio = 0.5, Real cluster_sigma = 0.02);
+    Real cluster_ratio = 0.5, Real cluster_sigma = 0.02,
+    Real well_frac = 0.0, Real well_radius = 0.15);
 
   /// Residual-based Adaptive Refinement (RAR).
   ///

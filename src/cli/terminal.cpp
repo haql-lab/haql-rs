@@ -126,49 +126,7 @@ static bool stdout_is_tty() {
 #endif
 }
 
-// Sparkline: maps a loss window (lo→hi) onto unicode half-block levels.
-static std::string sparkline(const std::deque<double>& vals, std::size_t width) {
-  static const char* levels[] = {"▁","▂","▃","▄","▅","▆","▇","█"};
-  if (vals.empty()) return std::string(width, ' ');
-  if (width < 2) width = 2;
-  double lo = *std::min_element(vals.begin(), vals.end());
-  double hi = *std::max_element(vals.begin(), vals.end());
-  double rng = hi - lo;
-  std::string out;
-  out.reserve(width * 4);
-  std::size_t n = vals.size();
-  for (std::size_t i = 0; i < width; ++i) {
-    std::size_t idx = (n > 1) ? (i * (n - 1)) / (width - 1) : 0;
-    double v = vals[idx];
-    int lvl = 0;
-    if (rng > 1e-30) {
-      double f = (v - lo) / rng * 7.0;
-      lvl = static_cast<int>(f + 0.5);
-      if (lvl < 0) lvl = 0;
-      if (lvl > 7) lvl = 7;
-    }
-    out += levels[lvl];
-  }
-  return out;
-}
-
-// A row segment: optional color applied around text; visible width = text.size().
-struct Seg { const char* color; std::string text; };
-static std::string compose_row(int inner, const std::vector<Seg>& segs) {
-  std::string out;
-  std::size_t vis = 0;
-  for (const auto& s : segs) {
-    if (s.color) out += s.color;
-    out += s.text;
-    if (s.color) out += RESET;
-    vis += s.text.size();
-  }
-  if (vis < static_cast<std::size_t>(inner)) {
-    long pad = static_cast<long>(inner) - static_cast<long>(vis);
-    if (pad > 0) out += std::string(static_cast<std::size_t>(pad), ' ');
-  }
-  return out;
-}
+// Sparkline removed — training UI is now Keras-style single line.
 
 // Repeat a (possibly multi-byte UTF-8) char literal.
 static std::string repeat(const char* s, std::size_t n) {
@@ -325,6 +283,10 @@ void Terminal::progress(int current, int total, double total_loss, double gas_lo
                         double well_loss, double mass_loss, double center_sg) {
   if (quiet_) return;
 
+  // Center Sg bounds are monitored separately in run.cpp (stderr violation
+  // alerts); the Keras-style line below shows the loss breakdown only.
+  (void)center_sg;
+
   const bool done = current >= total;
 
   // ── Convergence tracking (best loss / best epoch / improvement) ────────
@@ -332,16 +294,10 @@ void Terminal::progress(int current, int total, double total_loss, double gas_lo
     first_loss_ = total_loss;
     best_loss_ = total_loss;
     best_epoch_ = 1;
-    loss_window_.clear();
-    gas_window_.clear();
   } else if (total_loss <= best_loss_) {
     best_loss_ = total_loss;
     best_epoch_ = current;
   }
-  loss_window_.push_back(total_loss);
-  gas_window_.push_back(gas_loss);
-  while (loss_window_.size() > 64) loss_window_.pop_front();
-  while (gas_window_.size() > 64) gas_window_.pop_front();
 
   double ms = elapsed_ms();
   std::string elapsed_str = format_ms(ms);
@@ -423,125 +379,67 @@ void Terminal::progress(int current, int total, double total_loss, double gas_lo
     return;
   }
 
-  // ── TTY dashboard ──────────────────────────────────────────────────────
-  const int inner = w - 6;
-  const int nd = static_cast<int>(std::to_string(total).size());
-  const double frac = static_cast<double>(current) / static_cast<double>(total);
-
-  if (dashboard_active_) std::cout << "\033[5A\r";
-  dashboard_active_ = true;
-
-  // Row 0: top border + title
+  // ── TTY: Keras-style single-line progress ─────────────────────────────
   {
-    int fill = w - 15;
-    if (fill < 0) fill = 0;
-    std::cout << BOLD << "  ┌─ Training " << RESET
-              << DIM << repeat("─", static_cast<std::size_t>(fill)) << RESET
-              << BOLD << "┐" << RESET << "\n";
-  }
+    const int nd = static_cast<int>(std::to_string(total).size());
+    const double frac = static_cast<double>(current) / static_cast<double>(total);
 
-  // Row 1: [bar]  cur/total · pct%   ETA · elapsed
-  {
-    int sw = inner - (2 * nd + 39);
-    if (sw < 8) sw = 8;
-    if (sw > 42) sw = 42;
-    int filled = static_cast<int>(std::round(frac * static_cast<double>(sw)));
+    // Progress bar: Keras uses [=====>          ] style
+    int bar_w = 30;
+    int filled = static_cast<int>(std::round(frac * static_cast<double>(bar_w)));
     if (filled < 0) filled = 0;
-    if (filled > sw) filled = sw;
+    if (filled > bar_w) filled = bar_w;
+
     std::string bar;
-    bar.reserve(static_cast<std::size_t>(sw) * 3);
+    bar.reserve(static_cast<std::size_t>(bar_w) * 4);
     if (done) {
       bar += GREEN;
-      bar += repeat("█", static_cast<std::size_t>(sw));
+      bar += repeat("=", static_cast<std::size_t>(bar_w));
+      bar += RESET;
+    } else if (filled == bar_w) {
+      bar += GREEN;
+      bar += repeat("=", static_cast<std::size_t>(bar_w));
       bar += RESET;
     } else {
       bar += MAGENTA;
-      bar += repeat("█", static_cast<std::size_t>(filled));
+      bar += repeat("=", static_cast<std::size_t>(filled > 0 ? filled - 1 : 0));
+      bar += ">";
       bar += RESET;
       bar += DIM;
-      bar += repeat("░", static_cast<std::size_t>(sw - filled));
+      bar += repeat(" ", static_cast<std::size_t>(bar_w - filled));
       bar += RESET;
     }
+
+    // Epoch counter
     std::ostringstream ep;
-    ep << std::setw(nd) << current << "/" << total;
-    std::string pct = std::to_string(static_cast<int>(std::round(frac * 100.0))) + "%";
+    ep << "Epoch " << std::setw(nd) << current << "/" << total;
 
-    std::vector<Seg> segs;
-    segs.push_back({nullptr, "["});
-    segs.push_back({nullptr, bar});
-    segs.push_back({nullptr, "] " + ep.str()});
-    segs.push_back({DIM, "  ·  "});
-    if (done) segs.push_back({GREEN, pct});
-    else segs.push_back({nullptr, pct});
-    if (!done) {
-      segs.push_back({DIM, "   ETA " + eta_str});
+    // Clear line, then print single Keras-style line
+    std::cout << "\r\033[2K" << DIM << "  " << RESET << BOLD << ep.str() << RESET
+              << " [" << bar << "] ";
+
+    if (done) {
+      std::cout << GREEN << elapsed_str << RESET;
+    } else {
+      std::cout << DIM << "ETA " << eta_str << RESET;
     }
-    segs.push_back({DIM, "   ·   "});
-    segs.push_back({DIM, elapsed_str});
-    std::cout << "  │ " << compose_row(inner, segs) << " │\n";
+
+    // Metrics
+    std::ostringstream loss_v;
+    loss_v << std::scientific << std::setprecision(2) << total_loss;
+    std::ostringstream well_v;
+    well_v << std::scientific << std::setprecision(2) << well_loss;
+    std::ostringstream mass_v;
+    mass_v << std::scientific << std::setprecision(2) << mass_loss;
+
+    std::cout << "  " << YELLOW << "loss " << loss_v.str() << RESET;
+    std::cout << "  " << "well " << well_v.str();
+    std::cout << "  " << "mass " << mass_v.str();
+
+    if (!done) std::cout << std::flush;
+    else std::cout << "\n" << std::flush;
   }
 
-  // Row 2: loss sparkline + value + best chip + center saturation
-  {
-    int sw = inner - 60;
-    if (sw < 8) sw = 8;
-    if (sw > 40) sw = 40;
-    std::ostringstream v;
-    v << std::scientific << std::setprecision(2) << total_loss;
-    std::ostringstream b;
-    if (current > 1) b << " " << std::scientific << std::setprecision(2) << best_loss_
-                       << " @" << best_epoch_;
-
-    std::ostringstream sg;
-    sg << std::fixed << std::setprecision(3) << center_sg;
-    bool in_bounds = (center_sg >= -1e-4 && center_sg <= 1.0 + 1e-4);
-
-    std::vector<Seg> segs;
-    segs.push_back({BOLD, "loss  "});
-    segs.push_back({nullptr, sparkline(loss_window_, static_cast<std::size_t>(sw))});
-    segs.push_back({YELLOW, "  " + v.str()});
-    if (!imp.empty()) segs.push_back({imp_color, "  " + imp});
-    if (!b.str().empty()) {
-      segs.push_back({DIM, "   best"});
-      segs.push_back({GREEN, b.str()});
-    }
-    segs.push_back({DIM, "   Sg   "});
-    segs.push_back({in_bounds ? GREEN : RED, sg.str()});
-    segs.push_back({DIM, in_bounds ? "  ✓" : "  ✗ out of [0,1]"});
-    std::cout << "  │ " << compose_row(inner, segs) << " │\n";
-  }
-
-  // Row 3: gas sparkline + value · well / mass losses
-  {
-    int sw = inner - 58;
-    if (sw < 8) sw = 8;
-    if (sw > 36) sw = 36;
-    std::ostringstream gv;
-    gv << std::scientific << std::setprecision(2) << gas_loss;
-    std::ostringstream wv;
-    wv << std::scientific << std::setprecision(2) << well_loss;
-    std::ostringstream mv;
-    mv << std::scientific << std::setprecision(2) << mass_loss;
-
-    std::vector<Seg> segs;
-    segs.push_back({BOLD, "gas   "});
-    segs.push_back({CYAN, sparkline(gas_window_, static_cast<std::size_t>(sw))});
-    segs.push_back({CYAN, "  " + gv.str()});
-    segs.push_back({DIM, "   well "});
-    segs.push_back({nullptr, wv.str()});
-    segs.push_back({DIM, "   mass "});
-    segs.push_back({nullptr, mv.str()});
-    std::cout << "  │ " << compose_row(inner, segs) << " │\n";
-  }
-
-  // Row 4: bottom border
-  {
-    int fill = w - 4;
-    if (fill < 0) fill = 0;
-    std::cout << DIM << "  └" << repeat("─", static_cast<std::size_t>(fill)) << "┘" << RESET << "\n";
-  }
-
-  std::cout << std::flush;
   if (done) last_loss_ = 0.0;
 }
 
@@ -633,7 +531,7 @@ void Terminal::results_table(const PINNResults& r, const FDMTargets& fdm) {
             << "  │ " << BOLD << "Well Results" << RESET << "                                                     │\n"
             << "  │                                                                     │\n"
             << "  │  " << DIM << "┌─────────────┬──────────┬────────┬──────────────┬───────┐" << RESET << "  │\n"
-            << "  │  " << DIM << "│" << RESET << " Well        " << DIM << "│" << RESET << " Pressure " << DIM << "│" << RESET << "   Sg   " << DIM << "│" << RESET << " Target       " << DIM << "│" << RESET << " Match " << DIM << "│" << RESET << "  │\n"
+            << "  │  " << DIM << "│" << RESET << " Well        " << DIM << "│" << RESET << " Pressure " << DIM << "│" << RESET << "   Sg   " << DIM << "│" << RESET << " FDM Ref      " << DIM << "│" << RESET << " Match " << DIM << "│" << RESET << "  │\n"
             << "  │  " << DIM << "├─────────────┼──────────┼────────┼──────────────┼───────┤" << RESET << "  │\n";
 
   for (const auto& w : r.wells) {
@@ -672,7 +570,8 @@ void Terminal::results_table(const PINNResults& r, const FDMTargets& fdm) {
     std::cout << "  │\n";
   }
 
-  std::cout << "  │  " << DIM << "└─────────────┴──────────┴────────┴──────────────┴───────┘" << RESET << "  │\n";
+  std::cout << "  │  " << DIM << "└─────────────┴──────────┴────────┴──────────────┴───────┘" << RESET << "  │\n"
+            << "  │  " << DIM << "FDM Ref = FDM benchmark reference, not a training target." << RESET << "  │\n";
 
   // ── FDM Comparison ─────────────────────────────────────────────────
   std::cout << "  ├─────────────────────────────────────────────────────────────────────┤\n"

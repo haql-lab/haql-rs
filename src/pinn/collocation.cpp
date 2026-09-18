@@ -62,7 +62,8 @@ CollocationSampler::CollocationSet CollocationSampler::sample_with_well_refineme
   Index n_interior, Index n_boundary, Index n_initial,
   Real xmin, Real xmax, Real ymin, Real ymax, Real tmin, Real tmax,
   const std::vector<std::pair<Real,Real>>& wells,
-  Real cluster_ratio, Real cluster_sigma)
+  Real cluster_ratio, Real cluster_sigma,
+  Real well_frac, Real well_radius)
 {
   if (wells.empty())
     return sample_2d(n_interior, n_boundary, n_initial,
@@ -84,12 +85,37 @@ CollocationSampler::CollocationSet CollocationSampler::sample_with_well_refineme
   const Real inv_r_max = 1.0 / r_max;
   const Real inv_range = inv_r_min - inv_r_max;
 
-  Index n_uniform = static_cast<Index>((1.0 - cluster_ratio) * static_cast<Real>(n_interior));
-  Index n_clustered = n_interior - n_uniform;
+  // Guaranteed well-disk points: a hard floor of near-well coverage.
+  // Drawn first so well-PDE/RAR overwrites (at/beyond the well) cannot
+  // remove the disk minimum from the sampled interior region.
+  Index n_guaranteed = 0;
+  if (well_frac > 0.0) {
+    n_guaranteed = static_cast<Index>(std::floor(well_frac * static_cast<Real>(n_interior)));
+    if (n_guaranteed > n_interior / 2) n_guaranteed = n_interior / 2;
+  }
+  Index n_rest = n_interior - n_guaranteed;
+  Index n_uniform = static_cast<Index>((1.0 - cluster_ratio) * static_cast<Real>(n_rest));
+  Index n_clustered = n_rest - n_uniform;
   Index n_per_well = wells.empty() ? 0 : n_clustered / static_cast<Index>(wells.size());
+  Index n_disk_per_well = wells.empty() ? 0 : n_guaranteed / static_cast<Index>(wells.size());
 
   Index idx = 0;
-  for (; idx < n_uniform && idx < n_interior; ++idx) {
+  // Uniform disks of radius well_radius around each well: r = radius*sqrt(U).
+  for (const auto& w : wells) {
+    for (Index j = 0; j < n_disk_per_well && idx < n_interior; ++j, ++idx) {
+      Real U = uni01(rng_);
+      Real r = well_radius * std::sqrt(U);
+      Real theta = 2.0 * 3.14159265358979323846 * uni01(rng_);
+      Real xc = w.first + r * std::cos(theta);
+      Real yc = w.second + r * std::sin(theta);
+      xc = std::max(xmin, std::min(xmax, xc));
+      yc = std::max(ymin, std::min(ymax, yc));
+      interior.at(idx, 0) = xc;
+      interior.at(idx, 1) = yc;
+      interior.at(idx, 2) = dist_t(rng_);
+    }
+  }
+  for (; idx < n_guaranteed + n_uniform && idx < n_interior; ++idx) {
     interior.at(idx, 0) = dist_x(rng_);
     interior.at(idx, 1) = dist_y(rng_);
     interior.at(idx, 2) = dist_t(rng_);

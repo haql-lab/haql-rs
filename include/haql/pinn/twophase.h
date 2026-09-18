@@ -155,6 +155,10 @@ public:
   Real kro(Real Sg) const { return relperm_.kro(Sg); }
   Real krg(Real Sg) const { return relperm_.krg(Sg); }
 
+  /// Rock saturation endpoints (for physical well-anchor construction).
+  Real S_gc() const noexcept { return relperm_.S_gc(); }
+  Real S_or() const noexcept { return relperm_.S_or(); }
+
   /// Reference fluid properties.
   Real Bo_ref() const noexcept { return Bo_ref_; }
   Real Bg_ref() const noexcept { return Bg_ref_; }

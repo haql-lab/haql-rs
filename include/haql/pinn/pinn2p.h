@@ -52,10 +52,15 @@ private:
 
 /// Two-phase PINN solver with self-consistent physics.
 ///
-/// Supports two modes:
+/// Supports three modes:
 ///   1. Physics-only: Peaceman well-equation loss + adaptive collocation.
 ///   2. IDW hard constraints: pressure/Sg pinned exactly at wells via
 ///      distance-weighted interpolation (NN learns deviation from IDW).
+///      When the physics well prior is enabled (mode 2 + physics prior), the
+///      IDW anchor values are re-derived every epoch from the reservoir's own
+///      well model (Darcy drawdown around the current far-field pressure)
+///      instead of from fixed finite-difference targets — so the well state
+///      is physically anchored and the benchmark never reveals the answer.
 class TwoPhasePINNSolver {
 public:
   TwoPhasePINNSolver(const std::vector<Index>& shared_sizes,
@@ -102,6 +107,22 @@ public:
   /// p and Sg are pinned exactly to targets via Shepard weighting + distance product.
   void set_idw_enabled(bool en) noexcept { use_idw_constraint_ = en; }
   void set_hard_ic(bool en) noexcept { use_hard_ic_ = en; }
+
+  /// Enable physics-derived well prior (only effective while IDW is on).
+  /// Each epoch the IDW well anchors are recomputed from the reservoir's own
+  /// well model (Peaceman drawdown around the mean far-field pressure from
+  /// the NN's current wellblock state) instead of from fixed FDM targets.
+  /// Self-consistent: the anchor equals the NN's wellblock value, then tracks
+  /// the physically-converged well state as training proceeds.
+  void set_physics_well_prior(bool en) noexcept { use_physics_well_prior_ = en; }
+
+  /// Guarantee a minimum fraction of collocation points inside disks of
+  /// radius `radius` around each well (adaptive-collocation mode only).
+  /// Uniform random sampling alone under-resolves localized well sources.
+  void set_well_cluster_collocation(Real frac, Real radius) noexcept {
+    well_cluster_frac_ = frac;
+    well_cluster_radius_ = radius;
+  }
 
   /// Toggle per-epoch ledger lines (weights/gradnorms) to stderr.
   /// Default off — the dashboard is the primary training output.
@@ -213,8 +234,13 @@ private:
 
   bool use_idw_constraint_{false};
   bool use_hard_ic_{false};
+  bool use_physics_well_prior_{false};
   bool emit_ledger_{false};
   Real lambda_mass_conservation_{0.0};
+
+  /// Guaranteed near-well disk coverage for adaptive collocation.
+  Real well_cluster_frac_{0.0};
+  Real well_cluster_radius_{0.15};
 
   /// Well target values (dimensional psi for pressure, fraction for Sg).
   Real p_inj_target_{4800.0};

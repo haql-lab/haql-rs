@@ -9,11 +9,11 @@ int failures = 0;
 void check(bool c, const char* msg){ if(!c){ std::cerr<<"FAIL: "<<msg<<"\n"; ++failures; } }
 
 int main(){
- // 1) Default must be IDW ON (honest but circular) — if this flips silently, benchmark table lies
+ // 1) Default must be IDW ON (physics-derived well anchors — anchor each
+ //    epoch from the reservoir's own well model, never from FDM output)
  {
    ParsedArgs a;
-   // default constructed should have disable_idw == false (IDW ON)
-   check(a.disable_idw == false, "default disable_idw should be false (IDW ON, circular)");
+   check(a.disable_idw == false, "default disable_idw should be false (IDW ON, physics-derived anchors)");
    // explicit --disable-idw should flip it
    const char* argv[] = {"haql-rs", "run", "--disable-idw"};
    auto b = parse_args(3, const_cast<char**>(argv));

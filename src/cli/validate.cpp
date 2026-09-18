@@ -43,6 +43,10 @@ int cmd_validate(const ParsedArgs& args) {
   solver.set_sigma_curriculum(0.15, 0.06);
   solver.set_well_weight(50.0, 0.12);
   solver.set_idw_enabled(true);
+  // Honest A/B: the IDW anchors come from the reservoir's own well model
+  // each epoch (physics-derived well prior), NOT from the FDM constants
+  // below — those remain the independent benchmark measured here.
+  solver.set_physics_well_prior(true);
   solver.set_well_targets(TARGET_P_INJ, TARGET_P_PROD, TARGET_SG_INJ, TARGET_SG_PROD);
   bool with_data = !args.with_data.empty();
   if (with_data) {
@@ -97,9 +101,9 @@ int cmd_validate(const ParsedArgs& args) {
   term.phase_done();
 
   std::cout << "\n"
-            << "  \033[1mValidation vs FDM Reference (t=100 days)\033[0m\n"
+            << "  \033[1mValidation vs FDM Reference (t=100 days, physics-derived well prior)\033[0m\n"
             << "  " << std::string(66, '-') << "\n"
-            << "  \033[1m  Metric              PINN         Target       Error       Status\033[0m\n"
+            << "  \033[1m  Metric              PINN         FDM Ref      Error       Status\033[0m\n"
             << "  " << std::string(66, '-') << "\n";
 
   auto print_row = [&](const char* name, double val, double target,

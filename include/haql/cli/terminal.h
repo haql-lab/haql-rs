@@ -2,7 +2,6 @@
 #define HAQL_CLI_TERMINAL_H
 
 #include <chrono>
-#include <deque>
 #include <string>
 #include <vector>
 
@@ -85,9 +84,6 @@ private:
   double best_loss_{0.0};
   double first_loss_{0.0};
   int best_epoch_{0};
-  std::deque<double> loss_window_;
-  std::deque<double> gas_window_;
-  bool dashboard_active_{false};
 };
 
 } // namespace haql
