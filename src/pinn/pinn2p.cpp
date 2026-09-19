@@ -1018,7 +1018,10 @@ Index n_rar = static_cast<Index>(rar_points_.size());
     // ── Reference-pressure anchor (break Neumann null space) ─────────
     // Penalise |p(x,y,t_anchor) - p_init| at far-field points to
     // anchor the absolute pressure level that pure Neumann + PDE
-    // residual cannot determine.
+    // residual cannot determine. When lambda_sg_far_anchor_ > 0, also
+    // penalise |Sg| there: gas injected into a closed quadrant banks at
+    // the producer drainage region and has not reached the far field at
+    // t_anchor, so expecting Sg→0 mid-field is the physical prior.
     Real loss_anchor = 0.0;
     Real lambda_anchor = 2.0;
     {
@@ -1028,16 +1031,22 @@ Index n_rar = static_cast<Index>(rar_points_.size());
         Real y = anchor_xy[i].second;
         Real p_raw;
         Real cd = 1.0;
+        Real s_raw = 0.0;
+        Real cs = 1.0;
         if (use_idw_constraint_) {
           auto raw = model_->forward_raw(x, y, t_anchor);
           Real dp, ds; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, t_anchor, dp, ds);
           p_raw = constrain_p(x, y, ph).first;
           cd = dp * constrain_p(x, y, ph).second;
+          s_raw = constrain_s(x, y, sh).first;
+          cs = ds * constrain_s(x, y, sh).second;
         } else {
           auto raw = model_->forward_raw(x, y, t_anchor);
           Real dp, ds; auto [ph, sh] = hard_ic_adjust(raw.first, raw.second, t_anchor, dp, ds);
           p_raw = ph;
           cd = dp;
+          s_raw = sh;
+          cs = ds;
         }
         Real r_anchor = p_raw - 1.0;  // p_init = 1.0 (dimensionless)
         loss_anchor += r_anchor * r_anchor;
@@ -1046,6 +1055,13 @@ Index n_rar = static_cast<Index>(rar_points_.size());
           Real gp = lambda_anchor * dL * cd;
           add_grad(x, y, t_anchor, gp, 0.0);
           gnorm_anchor += gp*gp;
+        }
+        if (lambda_sg_far_anchor_ > 0.0 && s_raw > 0.0) {
+          Real r_sg = s_raw;
+          loss_anchor += r_sg * r_sg;
+          Real gs = lambda_sg_far_anchor_ * 2.0 * r_sg * inv_na * cs;
+          add_grad(x, y, t_anchor, 0.0, gs);
+          gnorm_anchor += gs*gs;
         }
       }
     }
@@ -1705,7 +1721,19 @@ std::pair<Real, Real> TwoPhasePINNSolver::constrain_s(
 
   Real d_prod_val = d_inj * d_prod;
   Real t_val = std::tanh(sg_raw);
-  Real s_c = w_inj * sg_inj_target_ + w_prod * sg_prod_target_ + d_prod_val * t_val;
+  // The well-target interpolation must be LOCALISED to the well drainage
+  // footprint. Painting w_prod*sg_prod_target_ across the whole field pins
+  // mid-field Sg to a scaled copy of the producer wellblock value (e.g.
+  // ~2.5-3.5% at center / mid-diagonal when sg_prod=0.05), which the
+  // reference solver does not have — injected gas banks at the producer
+  // and the far field stays gas-free. Decay the target blend with distance
+  // to the nearest well; far from wells Sg is then governed by the PDE
+  // residual + far-field Sg anchor instead of the wellblock paint.
+  const Real sg_footprint = 0.10; // domain units (1000 ft of 10000 ft)
+  Real dsq = std::min(d_inj * d_inj, d_prod * d_prod);
+  Real K_loc = std::exp(-0.5 * dsq / (sg_footprint * sg_footprint));
+  Real s_c = K_loc * (w_inj * sg_inj_target_ + w_prod * sg_prod_target_)
+           + d_prod_val * t_val;
   return {s_c, d_prod_val * (1.0 - t_val * t_val)};
 }
 

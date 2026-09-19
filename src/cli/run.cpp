@@ -180,6 +180,7 @@ int cmd_run(const ParsedArgs& args_in) {
       }
     }
     solver.set_mass_conservation(0.1);
+    solver.set_sg_far_anchor(3.0);
   } else {
     if (!args.quiet) {
       std::cout << "[honesty] Physics-only mode (--disable-idw): IDW OFF, solving PDEs without well constraints.\n";

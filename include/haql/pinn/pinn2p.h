@@ -135,6 +135,16 @@ public:
     lambda_mass_conservation_ = lambda;
   }
 
+  /// Penalise far-field gas saturation at t_anchor (mirrors the far-field
+  /// pressure anchor). Physically, in a closed quadrant the injected gas
+  /// banks at the producer drainage region (late/pathwise) and does not
+  /// reach the far field at t_anchor — the reference solver corroborates
+  /// Sg≈0 there. Without this the residual lets the NN smear the bank
+  /// across the whole domain (observed Center Sg≈29% vs FDM≈0%).
+  void set_sg_far_anchor(Real lambda) noexcept {
+    lambda_sg_far_anchor_ = lambda;
+  }
+
   /// Set history data for supervised data-fitting loss.
   void set_history_data(const std::vector<HistoryObservation>& data) noexcept {
     history_data_ = data;
@@ -237,6 +247,7 @@ private:
   bool use_physics_well_prior_{false};
   bool emit_ledger_{false};
   Real lambda_mass_conservation_{0.0};
+  Real lambda_sg_far_anchor_{0.0};
 
   /// Guaranteed near-well disk coverage for adaptive collocation.
   Real well_cluster_frac_{0.0};
