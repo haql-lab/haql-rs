@@ -120,8 +120,8 @@ int cmd_run(const ParsedArgs& args_in) {
       Real fx = x * static_cast<Real>(nc-1);
       Real fy = y * static_cast<Real>(nr-1);
       Index ix = static_cast<Index>(fx); Index iy = static_cast<Index>(fy);
-      if (ix >= nc-1) ix = nc-2; if (iy >= nr-1) iy = nr-2;
-      if (ix < 0) ix = 0; if (iy < 0) iy = 0;
+      if (ix >= nc-1) ix = nc-2;
+      if (iy >= nr-1) iy = nr-2;
       Real dx = fx - static_cast<Real>(ix);
       Real dy = fy - static_cast<Real>(iy);
       Real v00 = perm_grid.at(iy, ix);
@@ -353,7 +353,7 @@ int cmd_run(const ParsedArgs& args_in) {
       localtime_r(&t, &tm);
       int pid = static_cast<int>(getpid());
 #endif
-      char buf[32];
+      char buf[64];
       std::snprintf(buf, sizeof(buf), "%04d%02d%02d-%02d%02d%02d-%d",
                     tm.tm_year+1900, tm.tm_mon+1, tm.tm_mday,
                     tm.tm_hour, tm.tm_min, tm.tm_sec, pid);
