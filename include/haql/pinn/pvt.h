@@ -55,7 +55,11 @@ private:
   Index find_index(Real p) const;
 };
 
-/// Relative permeability functions for gas-oil system.
+/// Relative permeability functions for oil-gas-water system.
+/// The gas-oil pair (kro(Sg), krg(Sg)) describes the two-phase oil-gas
+/// formulation where So = 1 - Sg (water absent). When water is present the
+/// three-phase form replaces it: So = 1 - Sg - Sw with kro3(Sg, Sw) and an
+/// explicit water relative permeability krw(Sw).
 class RelPerm {
 public:
   RelPerm() = default;
@@ -64,11 +68,22 @@ public:
   RelPerm(Real S_or, Real S_gc, Real k_ro_max, Real k_rg_max,
           Real n_o, Real n_g);
 
-  /// Oil relative permeability as function of gas saturation.
+  /// Full oil-gas-water endpoints.
+  RelPerm(Real S_or, Real S_gc, Real k_ro_max, Real k_rg_max,
+          Real n_o, Real n_g,
+          Real S_wc, Real S_orw, Real k_rw_max, Real n_w);
+
+  /// Oil relative permeability as function of gas saturation (2-phase).
   Real kro(Real Sg) const;
 
   /// Gas relative permeability as function of gas saturation.
   Real krg(Real Sg) const;
+
+  /// Three-phase oil relative permeability (Stone-I simplified): So = 1-Sg-Sw.
+  Real kro3(Real Sg, Real Sw) const;
+
+  /// Water relative permeability as function of water saturation.
+  Real krw(Real Sw) const;
 
   /// Derivative d(kro)/d(Sg).
   Real dkro_dSg(Real Sg) const;
@@ -79,6 +94,9 @@ public:
   /// Endpoints.
   Real S_or() const noexcept { return S_or_; }
   Real S_gc() const noexcept { return S_gc_; }
+  Real S_wc() const noexcept { return S_wc_; }
+  Real S_orw() const noexcept { return S_orw_; }
+  Real k_rw_max() const noexcept { return k_rw_max_; }
 
 private:
   Real S_or_{0.20};    ///< residual oil saturation
@@ -87,6 +105,10 @@ private:
   Real k_rg_max_{0.9}; ///< gas rel perm at S_o = S_or
   Real n_o_{3.0};      ///< Corey oil exponent
   Real n_g_{3.0};      ///< Corey gas exponent
+  Real S_wc_{0.20};    ///< connate water saturation
+  Real S_orw_{0.20};   ///< residual oil saturation in water-oil system
+  Real k_rw_max_{0.6}; ///< water rel perm at S_w = max
+  Real n_w_{3.0};      ///< Corey water exponent
 };
 
 } // namespace haql

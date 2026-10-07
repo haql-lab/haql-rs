@@ -3,14 +3,16 @@
 /// ────────────────────────────────────────────────────────────────────────
 
 #include "haql/cli/cli.h"
+#include "haql/cli/doctor.h"
 #include "haql/cli/predict.h"
 #include "haql/cli/repl.h"
-#include "haql/cli/run.h"
 #include "haql/cli/status.h"
+#include "haql/cli/run.h"
 #include "haql/cli/terminal.h"
 #include "haql/cli/validate.h"
 #include "haql/license/license.h"
 #include "haql/license/pubkey.h"
+#include "haql/version.h"
 #include <cstdlib>
 #include <iostream>
 
@@ -31,8 +33,6 @@ bool license_gate(const char* what) {
                                  kHaqlLicensePubKey + 32);
   auto r = haql::license::validate_customer_license(pub);
   if (r.status == haql::license::LicenseStatus::Valid) {
-    // quiet OK for run — status already shows, but keep a dim hint
-    // Don't spam in --quiet mode; terminal will handle
     return true;
   }
   // Claude Code-style refusal: banner + welcome box
@@ -48,6 +48,7 @@ bool license_gate(const char* what) {
   std::cerr << "    haql-rs license              # paste interactively\n";
   std::cerr << "    HAQL_LICENSE=HAQL1... haql-rs " << what << "\n";
   std::cerr << "    echo HAQL1... > ~/.haql/license.key\n\n";
+  std::cerr << "\033[2m  Stuck? Run \033[0m\033[1mhaql-rs doctor\033[0m\033[2m to diagnose.\033[0m\n\n";
   return false;
 }
 }  // namespace
@@ -57,18 +58,19 @@ int main(int argc, char* argv[]) {
     auto args = haql::parse_args(argc, argv);
 
     if (args.parse_error) {
-      haql::print_usage(argv[0], args.cmd);
+      haql::print_usage(argv[0], haql::Command::HELP);
       return 2;
     }
     if (args.help) {
-      if (args.cmd == haql::Command::NONE) {
-        haql::Terminal term(false);
-        term.banner();
-        haql::print_usage(argv[0], args.cmd);
-        std::cerr << "\n\033[2mTip: just run \033[0m\033[1mhaql-rs\033[0m\033[2m to see your Device ID and activate.\033[0m\n";
-        return 0;
-      }
-      haql::print_usage(argv[0], args.cmd);
+      haql::Command c = (args.cmd == haql::Command::RUN ||
+                         args.cmd == haql::Command::VALIDATE ||
+                         args.cmd == haql::Command::PREDICT ||
+                         args.cmd == haql::Command::CHAT ||
+                         args.cmd == haql::Command::STATUS ||
+                         args.cmd == haql::Command::LICENSE)
+                            ? args.cmd
+                            : haql::Command::HELP;
+      haql::print_usage(argv[0], c);
       return 0;
     }
 
@@ -99,6 +101,24 @@ int main(int argc, char* argv[]) {
     case haql::Command::LICENSE:
       try { return haql::cmd_license(args); }
       catch (const std::exception& e) { std::cerr << "[haql] license failed: " << e.what() << "\n"; return 1; }
+    case haql::Command::HWID:
+      // Unlicensed-friendly: this is the first thing a new customer runs.
+      std::cout << haql::license::get_hwid() << "\n";
+      return 0;
+    case haql::Command::DOCTOR:
+      return haql::cmd_doctor();
+    case haql::Command::DEMO:
+      if (!license_gate("demo")) return 77;
+      return haql::cmd_demo();
+    case haql::Command::COMPLETIONS:
+      return haql::cmd_completions(args.completions_shell);
+    case haql::Command::VERSION: {
+      bool want_json = args.json;
+      return haql::cmd_version(want_json);
+    }
+    case haql::Command::HELP:
+      haql::print_usage(argv[0], haql::Command::HELP);
+      return 0;
     default:
       try { return haql::cmd_repl(); }
       catch (const std::exception& e) { std::cerr << "[haql] repl failed: " << e.what() << "\n"; return 1; }

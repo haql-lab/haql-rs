@@ -27,10 +27,16 @@ struct PeacemanWI {
   Real gas_WI(Real krg, Real mug, Real Bg) const {
     return WI_base * krg / (mug * Bg);
   }
+  Real water_WI(Real krw, Real muw, Real Bw) const {
+    return WI_base * krw / (muw * Bw);
+  }
 };
 
 /// Well control type.
-enum class WellControl { RATE, BHP };
+  enum class WellControl { RATE, BHP };
+
+  /// Well phase.
+  enum class WellPhase { OIL, GAS, WATER };
 
 /// SPE-1 default PVT table (Odeh 1981).
 /// Pressure (psia), Bo (RB/STB), Bg (RB/scf), Rs (scf/STB), μo (cp), μg (cp)
@@ -115,6 +121,22 @@ public:
     Real x, Real y, Real t,
     const std::function<std::pair<Real,Real>(Real,Real,Real)>& nn) const;
 
+  /// Water equation residual (3-phase):  [1/day]
+  ///   r_w = ∂(φSw/Bw)/∂t − ∇·(T_w∇p) + q̃_w
+  Real compute_water_residual(
+    Real x, Real y, Real t,
+    const std::function<std::tuple<Real,Real,Real>(Real,Real,Real)>& nn) const;
+
+  /// Oil equation residual, three-phase (So = 1 − Sg − Sw).
+  Real compute_oil_residual3(
+    Real x, Real y, Real t,
+    const std::function<std::tuple<Real,Real,Real>(Real,Real,Real)>& nn) const;
+
+  /// Gas equation residual, three-phase.
+  Real compute_gas_residual3(
+    Real x, Real y, Real t,
+    const std::function<std::tuple<Real,Real,Real>(Real,Real,Real)>& nn) const;
+
   /// No-flow BC residual: ∂p/∂n = 0.
   Real compute_bc_residual(
     Real x, Real y, Real t,
@@ -135,6 +157,7 @@ public:
 
   /// Set well parameters.
   void set_injector(Real rate, Real x, Real y);
+  void set_injector_water(Real rate, Real x, Real y);
   void set_producer_bhp(Real pwf, Real x, Real y);
   void set_producer_rate(Real rate, Real x, Real y);
 
@@ -154,10 +177,31 @@ public:
   Real mug(Real p) const { return pvt_.mug(p * p_i_); }
   Real kro(Real Sg) const { return relperm_.kro(Sg); }
   Real krg(Real Sg) const { return relperm_.krg(Sg); }
+  Real kro3(Real Sg, Real Sw) const { return relperm_.kro3(Sg, Sw); }
+  Real krw(Real Sw) const { return relperm_.krw(Sw); }
+
+  /// Water-phase control (enables the 3-phase formulation).
+  void set_water_enabled(bool en) noexcept { water_enabled_ = en; }
+  bool water_enabled() const noexcept { return water_enabled_; }
+
+  /// Water PVT (incompressible water; p_nd is ignored for the constant case).
+  Real Bw(Real p) const { (void)p; return Bw_ref_; }
+  Real muw(Real p) const { (void)p; return muw_ref_; }
 
   /// Rock saturation endpoints (for physical well-anchor construction).
   Real S_gc() const noexcept { return relperm_.S_gc(); }
   Real S_or() const noexcept { return relperm_.S_or(); }
+  Real S_wc() const noexcept { return relperm_.S_wc(); }
+  Real S_orw() const noexcept { return relperm_.S_orw(); }
+  Real k_rw_max() const noexcept { return relperm_.k_rw_max(); }
+
+  /// Well source for water equation at (x,y).  [1/day]
+  /// Conventions:
+  ///   producer (BHP):  q_w = WI_w(krw,μw,Bw) · (p_well − pwf), then ·Bw → RB/day
+  ///   injector (water, rate): q_w_RB = rate · Bw
+  Real well_source_water(Real x, Real y,
+                         Real p_prod, Real Sw_prod,
+                         Real p_inj) const;
 
   /// Reference fluid properties.
   Real Bo_ref() const noexcept { return Bo_ref_; }
@@ -178,10 +222,29 @@ public:
     well_p_inj_  = p_inj;
   }
 
+  /// Water-aware well-state update.
+  void update_well_state(Real p_prod, Real Sg_prod, Real Sw_prod,
+                         Real p_inj, Real Sg_inj, Real Sw_inj) {
+    well_p_prod_ = p_prod; well_Sg_prod_ = Sg_prod; well_Sw_prod_ = Sw_prod;
+    well_p_inj_  = p_inj; well_Sg_inj_  = Sg_inj;  well_Sw_inj_  = Sw_inj;
+  }
+
+  /// Stored well-block water saturations.
+  Real well_Sw_prod() const noexcept { return well_Sw_prod_; }
+  Real well_Sw_inj() const noexcept { return well_Sw_inj_; }
+
+  /// Water phase composition of injector (for choosing the correct well term).
+  bool injector_is_water() const noexcept { return injector_phase_ == WellPhase::WATER; }
+
   /// Convenience well_source using stored well state.
   Real well_source(Real x, Real y, bool is_gas) const {
     return well_source(x, y, is_gas,
                        well_p_prod_, well_Sg_prod_, well_p_inj_);
+  }
+
+  /// Convenience well_source_water using stored well state.
+  Real well_source_water(Real x, Real y) const {
+    return well_source_water(x, y, well_p_prod_, well_Sw_prod_, well_p_inj_);
   }
 
   /// Well specs (for use in solver).
@@ -212,11 +275,22 @@ private:
   Real L_{10000.0};             // domain length (ft)
   Real h_total_{100.0};         // total thickness (ft)
 
-  /// Flux scaling factor = BETA_C * k / L².
+  /// Nondimensional flux scale = βc·k·p_i / L²  [1/day].
+  ///
+  /// The pressure scale p_i is required, not optional. The residual pairs
+  /// T_o·∇²p̃ against a *dimensional* accumulation term (1/day) and a
+  /// dimensional well source (1/day). Substituting p = p_i·p̃ into
+  /// ∇·(βc·k·kro/(μBo)·∇p) yields [βc·k·kro·p_i/(μ·Bo·L²)]·∇²p̃, so the
+  /// transmissibility must carry p_i for both sides to be 1/day. Omitting it
+  /// (pre-2026-09) made the flux term p_i≈4800x too weak versus the source,
+  /// which forced the network toward ~1e6 psi to balance a local drawdown.
   Real flux_scale_{0.0};
 
   /// Reference fluid properties (at initial pressure).
   Real Bo_ref_, Bg_ref_, Rs_ref_, muo_ref_, mug_ref_;
+
+  /// Water reference properties (incompressible water).
+  Real Bw_ref_{1.0}, muw_ref_{0.5};
 
   /// Peaceman well index.
   PeacemanWI peaceman_;
@@ -224,6 +298,12 @@ private:
   /// Well specifications.
   WellSpec injector_{WellControl::RATE, 0.0, 14.7, 0.05, 0.05};
   WellSpec producer_{WellControl::BHP, 0.0, 1000.0, 0.95, 0.95};
+
+  /// Injector fluid phase.
+  WellPhase injector_phase_{WellPhase::GAS};
+
+  /// Water-phase formulation active?
+  bool water_enabled_{false};
 
   /// Gaussian well width (non-dim [0,1]).
   Real sigma_{0.05};
@@ -237,8 +317,8 @@ private:
   static constexpr Real eps_{1e-4};
 
   /// Stored well-block state (updated each epoch by solver).
-  mutable Real well_p_prod_{0.0}, well_Sg_prod_{0.0};
-  mutable Real well_p_inj_{0.0};
+  mutable Real well_p_prod_{0.0}, well_Sg_prod_{0.0}, well_Sw_prod_{0.0};
+  mutable Real well_p_inj_{0.0}, well_Sg_inj_{0.0}, well_Sw_inj_{0.0};
 
   /// Gaussian factor for well source smoothing.
   Real gaussian_factor(Real x, Real y, Real wx, Real wy) const;

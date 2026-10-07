@@ -13,18 +13,26 @@
 
 namespace haql {
 
-/// Two-output MLP for two-phase flow.
+/// Three-output MLP for two/three-phase flow.
 /// Architecture:
 ///   (x, y, t) → [shared layers] → [pressure branch] → p
 ///                                → [saturation branch] → S_g
+///                                → [water branch] → S_w   (water mode only)
 class TwoPhaseMLP {
 public:
   TwoPhaseMLP(const std::vector<Index>& shared_sizes,
               const std::vector<Index>& p_branch_sizes,
-              const std::vector<Index>& s_branch_sizes);
+              const std::vector<Index>& s_branch_sizes,
+              const std::vector<Index>& w_branch_sizes = {});
 
   std::pair<Real, Real> forward_raw(Real x, Real y, Real t);
   void backward_raw(Real dL_dp, Real dL_dSg);
+
+  /// Three-output forward (p, Sg, Sw). Water head is only trained when the
+  /// water equations are active; otherwise it stays inert (zero grads).
+  std::tuple<Real, Real, Real> forward_raw3(Real x, Real y, Real t);
+  void backward_raw3(Real dL_dp, Real dL_dSg, Real dL_dSw);
+
   std::vector<ValuePtr> parameters();
   void zero_grad();
   void sync_weights();
@@ -44,10 +52,13 @@ private:
   std::vector<std::unique_ptr<Dense>> shared_layers_;
   std::vector<std::unique_ptr<Dense>> p_branch_;
   std::vector<std::unique_ptr<Dense>> s_branch_;
+  std::vector<std::unique_ptr<Dense>> w_branch_;
   std::vector<Index> shared_sizes_;
   std::vector<Index> p_sizes_;
   std::vector<Index> s_sizes_;
+  std::vector<Index> w_sizes_;
   Real last_s_raw_ = 0.0; // for hard sigmoid [0,1] backward
+  Real last_w_raw_ = 0.0; // for hard sigmoid [0,1] backward
 };
 
 /// Two-phase PINN solver with self-consistent physics.
@@ -77,9 +88,11 @@ public:
              Real lambda_well = 0.0,
              Index verbose = 100,
              Index rar_interval = 0,
-             Real grad_clip = 0.0);
+             Real grad_clip = 0.0,
+             Real lambda_w = 0.0);
 
   std::pair<Real, Real> predict(Real x, Real y, Real t);
+  std::tuple<Real, Real, Real> predict3(Real x, Real y, Real t);
 
   void set_well_pde_collocation(Index n) noexcept { n_well_pde_ = n; }
   void set_t_max(Real t) noexcept { t_max_ = t; }
@@ -168,6 +181,13 @@ public:
     sg_inj_target_ = sg_inj;
     sg_prod_target_ = sg_prod;
   }
+  void set_well_targets3(Real p_inj_psi, Real p_prod_psi,
+                         Real sg_inj, Real sg_prod,
+                         Real sw_inj, Real sw_prod) noexcept {
+    set_well_targets(p_inj_psi, p_prod_psi, sg_inj, sg_prod);
+    sw_inj_target_ = sw_inj;
+    sw_prod_target_ = sw_prod;
+  }
 
   // Extended callback includes well/mass/anchor/data breakdown for spike diagnosis.
   // Signature: (epoch, oil, gas, bc, ic, bounds, well, mass, anchor, data, total)
@@ -253,11 +273,14 @@ private:
   Real well_cluster_frac_{0.0};
   Real well_cluster_radius_{0.15};
 
-  /// Well target values (dimensional psi for pressure, fraction for Sg).
+  /// Well target values (dimensional psi for pressure, fraction for Sg/Sw).
   Real p_inj_target_{4800.0};
   Real p_prod_target_{3840.0};
   Real sg_inj_target_{0.0};
   Real sg_prod_target_{0.086};
+  /// Water saturation well targets (water mode only).
+  Real sw_inj_target_{0.80};
+  Real sw_prod_target_{0.20};
 
   std::vector<HistoryObservation> history_data_;
   Real lambda_data_{1.0};
@@ -286,8 +309,15 @@ private:
   /// Sg = sg_inj*w_inj + sg_prod*w_prod + d_inj*d_prod*tanh(sg_raw)
   std::pair<Real, Real> constrain_s(Real x, Real y, Real sg_raw) const;
 
+  /// Sw = sw_inj*w_inj + sw_prod*w_prod + d_inj*d_prod*tanh(sw_raw)
+  std::pair<Real, Real> constrain_w(Real x, Real y, Real sw_raw) const;
+
   /// Hard IC: p = 1 + (t/t_max)*p_raw, Sg = (t/t_max)*sg_raw
   std::pair<Real, Real> hard_ic_adjust(Real p_raw, Real s_raw, Real t, Real& dp, Real& ds) const;
+
+  /// Hard IC with water: Sw = S_wc + (t/t_max)*sw_raw
+  std::tuple<Real, Real, Real> hard_ic_adjust3(Real p_raw, Real s_raw, Real w_raw,
+                                               Real t, Real& dp, Real& ds, Real& dw) const;
 
   /// Compute Peaceman well-equation residuals at all wells.
   /// Returns (r_oil_producer, r_gas_producer, r_oil_injector, r_gas_injector).

@@ -6,7 +6,7 @@ namespace haql {
 
 ThreePhaseReservoir::ThreePhaseReservoir(const PVTTable& pvt, const ThreePhaseRelPerm& relperm,
                                          Real phi, Real k, Real p_i, Real dx_block, Real sigma)
-  : pvt_(pvt), relperm_(relperm), phi_(phi), k_(k), p_i_(p_i), flux_scale_(BETA_C * k / (L_ * L_)), sigma_(sigma) {
+  : pvt_(pvt), relperm_(relperm), phi_(phi), k_(k), p_i_(p_i), flux_scale_(BETA_C * k * p_i / (L_ * L_)), sigma_(sigma) {
   auto init = pvt_.evaluate(p_i);
   Bo_ref_ = init.Bo; Bg_ref_ = init.Bg; Rs_ref_ = init.Rs;
   muo_ref_ = init.muo; mug_ref_ = init.mug;

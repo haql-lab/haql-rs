@@ -23,6 +23,7 @@ set(HAQL_SOURCES
   io/config.cpp
   io/history_data.cpp
   cli/cli.cpp
+  cli/doctor.cpp
   cli/terminal.cpp
   cli/run.cpp
   cli/eclipse_bridge.cpp

@@ -1,4 +1,5 @@
 #include "haql/cli/terminal.h"
+#include "haql/version.h"
 #include "haql/core/types.h"
 #include <algorithm>
 #include <cmath>
@@ -158,7 +159,8 @@ void Terminal::banner() {
              << RESET << "\n";
   // version line like Claude Code — dim, right under banner
   std::cout << DIM << "  " << RESET << MAGENTA << BOLD << "≡ " << RESET << DIM
-            << "haql v0.1.0  ·  C++20  ·  PINN Reservoir Engine"
+            << "haql v" << haql::version_string()
+            << "  ·  C++20  ·  PINN Reservoir Engine"
             << "  ·  " << DIM << "https://github.com/No1MLEngineer/haql-rs" << RESET << "\n\n";
 }
 
@@ -631,7 +633,7 @@ void Terminal::results_table(const PINNResults& r, const FDMTargets& fdm) {
               << "                                                              │\n";
   } else {
     std::cout << "  │  " << BG_YELLOW << WHITE << BOLD << "  ⚠ OUTSIDE TOLERANCE   " << RESET
-              << "  " << DIM << "More training may help                                      " << RESET << "│\n";
+              << "  " << DIM << "Next: haql-rs run -e 1000 -n 5000 (longer training)  " << RESET << "│\n";
   }
 
   std::cout << "  └─────────────────────────────────────────────────────────────────────┘\n\n";

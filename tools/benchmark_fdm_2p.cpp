@@ -85,16 +85,17 @@ public:
           Real src_o = 0.0;
           Real src_g = 0.0;
 
-          // Producer (oil removal): q_o_RB = rate * Bo(p)
+          // Producer (oil removal): q_o_RB = rate * Bo(p) → ft³/day via 5.615
+          // (1 RB = 5.615 ft³; well_oil_ is 1/ft³ so src is 1/day like PINN)
           if (res_.producer_well().control == WellControl::RATE) {
             Real q_o_RB = res_.producer_well().rate * res_.Bo(p_here);
-            src_o = well_oil_[id] * q_o_RB;
+            src_o = well_oil_[id] * q_o_RB * 5.615;
           }
 
-          // Injector (gas addition): q_g_RB = rate * 1000 * Bg(p)
+          // Injector (gas addition): q_g_RB = rate * 1000 * Bg(p) → ft³/day
           if (res_.injector_well().rate > 0.0) {
             Real q_g_RB = res_.injector_well().rate * 1000.0 * res_.Bg(p_here);
-            src_g = -well_gas_[id] * q_g_RB;  // negative = addition
+            src_g = -well_gas_[id] * q_g_RB * 5.615;  // negative = addition
           }
 
           // Update accumulation
@@ -180,33 +181,41 @@ private:
     return {p, Sg};
   }
 
-  /// Flux divergence at cell (i,j) for oil (gas=false) or gas (gas=true).
+  /// Flux divergence at cell (i,j), upstream mobility + harmonic k.
+  /// Matches the PINN residual: T_face = flux_scale * k_harm * mob_upwind.
   Real compute_div_T_grad_p(Index i, Index j, bool gas) const {
-    auto get_T = [&](Index ii, Index jj) -> Real {
-      Real k_val = res_.nd_permeability(
+    auto get_k = [&](Index ii, Index jj) -> Real {
+      return res_.nd_permeability(
         static_cast<Real>(ii) * dx_,
         static_cast<Real>(jj) * dx_);
+    };
+    auto get_mob = [&](Index ii, Index jj) -> Real {
       Real p_val = p_.at(idx(ii, jj), 0);
       Real Sg_val = Sg_.at(idx(ii, jj), 0);
-
       if (!gas) {
-        // T_o = flux_scale * k̃ · kro / (μo·Bo)
-        return res_.flux_scale() * k_val * res_.kro(Sg_val)
-             / (res_.muo(p_val) * res_.Bo(p_val));
+        return res_.kro(Sg_val) / (res_.muo(p_val) * res_.Bo(p_val));
       } else {
-        // T_g = flux_scale * k̃ · [krg/(μg·Bg) + Rs·kro/(μo·Bo)]
-        return res_.flux_scale() * k_val * (
-            res_.krg(Sg_val) / (res_.mug(p_val) * res_.Bg(p_val))
-          + res_.Rs(p_val) * res_.kro(Sg_val)
-            / (res_.muo(p_val) * res_.Bo(p_val)));
+        return res_.krg(Sg_val) / (res_.mug(p_val) * res_.Bg(p_val))
+             + res_.Rs(p_val) * res_.kro(Sg_val)
+               / (res_.muo(p_val) * res_.Bo(p_val));
       }
     };
+    auto k_harm = [](Real a, Real b) -> Real {
+      Real d = a + b;
+      return (d < 1e-30) ? 0.0 : 2.0 * a * b / d;
+    };
 
-    Real T_here = get_T(i, j);
-    Real T_xp = (i + 1 < nx_) ? get_T(i + 1, j) : T_here;
-    Real T_xm = (i > 0) ? get_T(i - 1, j) : T_here;
-    Real T_yp = (j + 1 < ny_) ? get_T(i, j + 1) : T_here;
-    Real T_ym = (j > 0) ? get_T(i, j - 1) : T_here;
+    Real k_here = get_k(i, j);
+    Real k_xp = (i + 1 < nx_) ? get_k(i + 1, j) : k_here;
+    Real k_xm = (i > 0) ? get_k(i - 1, j) : k_here;
+    Real k_yp = (j + 1 < ny_) ? get_k(i, j + 1) : k_here;
+    Real k_ym = (j > 0) ? get_k(i, j - 1) : k_here;
+
+    Real m_here = get_mob(i, j);
+    Real m_xp = (i + 1 < nx_) ? get_mob(i + 1, j) : m_here;
+    Real m_xm = (i > 0) ? get_mob(i - 1, j) : m_here;
+    Real m_yp = (j + 1 < ny_) ? get_mob(i, j + 1) : m_here;
+    Real m_ym = (j > 0) ? get_mob(i, j - 1) : m_here;
 
     Real p_here = p_.at(idx(i, j), 0);
     Real p_xp = (i + 1 < nx_) ? p_.at(idx(i + 1, j), 0) : p_here;
@@ -214,11 +223,11 @@ private:
     Real p_yp = (j + 1 < ny_) ? p_.at(idx(i, j + 1), 0) : p_here;
     Real p_ym = (j > 0) ? p_.at(idx(i, j - 1), 0) : p_here;
 
-    // Harmonic mean transmissibility × pressure gradient
-    Real T_x_plus  = 0.5 * (T_here + T_xp);
-    Real T_x_minus = 0.5 * (T_here + T_xm);
-    Real T_y_plus  = 0.5 * (T_here + T_yp);
-    Real T_y_minus = 0.5 * (T_here + T_ym);
+    // Upstream: flow xp→here if p_xp > p_here.
+    Real T_x_plus  = res_.flux_scale() * k_harm(k_here, k_xp) * (p_xp >= p_here ? m_xp : m_here);
+    Real T_x_minus = res_.flux_scale() * k_harm(k_here, k_xm) * (p_here >= p_xm ? m_here : m_xm);
+    Real T_y_plus  = res_.flux_scale() * k_harm(k_here, k_yp) * (p_yp >= p_here ? m_yp : m_here);
+    Real T_y_minus = res_.flux_scale() * k_harm(k_here, k_ym) * (p_here >= p_ym ? m_here : m_ym);
 
     Real flux_x_plus  = T_x_plus  * (p_xp  - p_here);
     Real flux_x_minus = T_x_minus * (p_here - p_xm);

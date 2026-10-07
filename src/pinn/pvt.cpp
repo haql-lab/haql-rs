@@ -84,6 +84,37 @@ RelPerm::RelPerm(Real S_or, Real S_gc, Real k_ro_max, Real k_rg_max,
   : S_or_(S_or), S_gc_(S_gc), k_ro_max_(k_ro_max), k_rg_max_(k_rg_max),
     n_o_(n_o), n_g_(n_g) {}
 
+RelPerm::RelPerm(Real S_or, Real S_gc, Real k_ro_max, Real k_rg_max,
+                 Real n_o, Real n_g,
+                 Real S_wc, Real S_orw, Real k_rw_max, Real n_w)
+  : S_or_(S_or), S_gc_(S_gc), k_ro_max_(k_ro_max), k_rg_max_(k_rg_max),
+    n_o_(n_o), n_g_(n_g),
+    S_wc_(S_wc), S_orw_(S_orw), k_rw_max_(k_rw_max), n_w_(n_w) {}
+
+Real RelPerm::kro3(Real Sg, Real Sw) const {
+  // Stone-I style: oil normalized to its mobile window
+  // So in [S_or, 1-S_wc-S_or] with Sg occupying the rest.
+  Real So = 1.0 - Sg - Sw;
+  if (Sg <= S_gc_ && Sw <= S_wc_) return k_ro_max_;
+  if (So <= S_or_) return 0.0;
+  if (So >= 1.0 - S_wc_ - S_or_) return k_ro_max_;
+  Real denom = (1.0 - S_wc_ - S_gc_ - S_or_);
+  if (denom <= 0.0) return k_ro_max_;
+  Real Sn = (So - S_or_) / denom;
+  if (Sn < 0.0) Sn = 0.0;
+  if (Sn > 1.0) Sn = 1.0;
+  return k_ro_max_ * std::pow(Sn, n_o_);
+}
+
+Real RelPerm::krw(Real Sw) const {
+  if (Sw <= S_wc_) return 0.0;
+  if (Sw >= 1.0 - S_orw_) return k_rw_max_;
+  Real denom = 1.0 - S_wc_ - S_orw_;
+  if (denom <= 0.0) return k_rw_max_;
+  Real Sn = (Sw - S_wc_) / denom;
+  return k_rw_max_ * std::pow(Sn, n_w_);
+}
+
 Real RelPerm::kro(Real Sg) const {
   if (Sg <= S_gc_) return k_ro_max_;
   if (Sg >= 1.0 - S_or_) return 0.0;

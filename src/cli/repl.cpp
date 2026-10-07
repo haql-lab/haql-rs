@@ -18,6 +18,7 @@
 #include "haql/cli/terminal.h"
 #include "haql/cli/validate.h"
 #include "haql/license/license.h"
+#include "haql/version.h"
 #include "haql/license/pubkey.h"
 
 #include <algorithm>
@@ -1943,7 +1944,8 @@ class Tui {
     license_detail_ = detail;
     hwid_ = hwid;
     push('s',
-         std::string("haql-rs v0.1.6  ·  C++20  ·  PINN Reservoir Engine\n") +
+         std::string("haql-rs v") + version_string() +
+             std::string("  ·  C++20  ·  PINN Reservoir Engine\n") +
              (licensed_ ? std::string("Licensed: ") + license_detail_
                         : std::string("Unlicensed — /license to activate "
                                        "(HWID: ") +

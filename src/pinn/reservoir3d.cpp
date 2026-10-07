@@ -18,14 +18,27 @@ TwoPhaseReservoir3D::TwoPhaseReservoir3D(
 
   for (const auto& l : layers_) H_total_ += l.h;
 
-  // Reference permeability: thickness-weighted harmonic average
+  // Reference permeability: thickness-weighted HARMONIC average.
+  // Vertical communication between layers is series flow, so the effective
+  // permeability is the harmonic mean — using the arithmetic mean
+  // (pre-2026-09) overstated SPE-1's k_total as 215 md instead of 112 md,
+  // roughly doubling vertical communication.
   Real k_total = 0.0;
-  for (const auto& l : layers_)
-    k_total += l.h * l.k;
-  k_total /= H_total_;
+  Real h_over_k = 0.0;
+  for (const auto& l : layers_) {
+    if (l.k <= 0.0)
+      throw std::invalid_argument("TwoPhaseReservoir3D: layer permeability must be > 0");
+    h_over_k += l.h / l.k;
+  }
+  if (h_over_k <= 0.0)
+    throw std::invalid_argument("TwoPhaseReservoir3D: degenerate layer stack");
+  k_total = H_total_ / h_over_k;
 
-  flux_scale_xy_ = BETA_C * k_total / (L_ * L_);
-  flux_scale_z_  = BETA_C * k_total / (H_total_ * H_total_);
+  // Nondimensional flux scales [1/day]. Both carry p_i — see twophase.h for
+  // the dimensional argument. Their ratio (used for the z/xy anisotropy
+  // correction) is unaffected by that common factor.
+  flux_scale_xy_ = BETA_C * k_total * p_i / (L_ * L_);
+  flux_scale_z_  = BETA_C * k_total * p_i / (H_total_ * H_total_);
 
   auto init = pvt_.evaluate(p_i);
   Bo_ref_ = init.Bo;

@@ -225,6 +225,8 @@ private:
   Real phi_, k_, p_i_;
   static constexpr Real BETA_C = 0.001127;
   Real L_{10000.0}, h_total_{100.0};
+  /// Nondimensional flux scale = βc·k·p_i / L²  [1/day]. See twophase.h for
+  /// why the pressure scale is mandatory.
   Real flux_scale_{0.0};
   Real Bo_ref_, Bg_ref_, Bw_ref_{1.0}, Rs_ref_, muo_ref_, mug_ref_, muw_ref_{0.5};
   PeacemanWI3P peaceman_;

@@ -6,7 +6,21 @@
 
 namespace haql {
 
-enum class Command { NONE, RUN, VALIDATE, PREDICT, STATUS, CHAT, LICENSE };
+enum class Command {
+  NONE,
+  RUN,
+  VALIDATE,
+  PREDICT,
+  STATUS,
+  CHAT,
+  LICENSE,
+  HWID,
+  DOCTOR,
+  DEMO,
+  COMPLETIONS,
+  VERSION,
+  HELP,
+};
 
 struct ParsedArgs {
   Command cmd{Command::NONE};
@@ -88,11 +102,14 @@ struct ParsedArgs {
 
   // License flags
   bool license_hwid{false};
+
+  // Global flags
+  bool no_color{false};
+  std::string completions_shell;
 };
 
 ParsedArgs parse_args(int argc, char* argv[]);
 void print_usage(const char* prog, Command cmd);
-int cmd_chat();
 int cmd_repl();
 int cmd_license(const ParsedArgs& args);
 int cmd_onboard();
