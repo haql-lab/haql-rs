@@ -161,7 +161,7 @@ void Terminal::banner() {
   std::cout << DIM << "  " << RESET << MAGENTA << BOLD << "≡ " << RESET << DIM
             << "haql v" << haql::version_string()
             << "  ·  C++20  ·  PINN Reservoir Engine"
-            << "  ·  " << DIM << "https://github.com/No1MLEngineer/haql-rs" << RESET << "\n\n";
+            << "  ·  " << DIM << "https://github.com/haql-lab/haql-rs" << RESET << "\n\n";
 }
 
 // ── Onboarding (Claude Code-style welcome + license boxes) ───────────────

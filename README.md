@@ -15,13 +15,13 @@
 
 **One-liner (Linux x86_64, macOS):**
 ```bash
-curl -sSL https://raw.githubusercontent.com/No1MLEngineer/haql-releases/master/install.sh | sh
+curl -sSL https://raw.githubusercontent.com/haql-lab/haql-releases/master/install.sh | sh
 # installs to ~/.local/bin/haql-rs, verifies SHA256, checks PATH
 ```
 
 **From source:**
 ```bash
-git clone https://github.com/No1MLEngineer/haql-rs.git
+git clone https://github.com/haql-lab/haql-rs.git
 cd haql-rs
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j$(nproc)
