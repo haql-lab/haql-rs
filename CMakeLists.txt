@@ -5,6 +5,19 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
+include(GNUInstallDirs)
+if(DEFINED SKBUILD_SCRIPTS_DIR)
+  set(HAQL_INSTALL_BINDIR "${SKBUILD_SCRIPTS_DIR}")
+else()
+  set(HAQL_INSTALL_BINDIR "${CMAKE_INSTALL_BINDIR}")
+endif()
+if(DEFINED SKBUILD_HEADERS_DIR)
+  set(HAQL_INSTALL_INCLUDEDIR "${SKBUILD_HEADERS_DIR}")
+else()
+  set(HAQL_INSTALL_INCLUDEDIR "${CMAKE_INSTALL_INCLUDEDIR}")
+endif()
+install(DIRECTORY include/ DESTINATION "${HAQL_INSTALL_INCLUDEDIR}")
+
 # ── Compiler hardening flags ──────────────────────────────────────────────
 if(MSVC)
   add_compile_options(

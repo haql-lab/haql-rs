@@ -148,7 +148,7 @@ endif()
 add_executable(haql main.cpp)
 set_target_properties(haql PROPERTIES OUTPUT_NAME haql-rs)
 target_link_libraries(haql PRIVATE haql_core)
-install(TARGETS haql DESTINATION bin RENAME haql-rs)
+install(TARGETS haql RUNTIME DESTINATION "${HAQL_INSTALL_BINDIR}" RENAME haql-rs)
 
 # ── Interactive test interface ────────────────────────────────────────────
 add_executable(test_haql ../tools/test_interface.cpp)
@@ -201,4 +201,4 @@ target_link_libraries(benchmark_threephase PRIVATE haql_core)
 # ── License tool (seller-side license server) ────────────────────────────
 add_executable(haql_license ../tools/license_cli.cpp)
 target_link_libraries(haql_license PRIVATE haql_core)
-install(TARGETS haql_license DESTINATION bin)
+install(TARGETS haql_license RUNTIME DESTINATION "${HAQL_INSTALL_BINDIR}")

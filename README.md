@@ -30,6 +30,10 @@ cmake --build build -j$(nproc)
 ## Quickstart
 
 ```bash
+pip install haql-rs              # builds from source (CMake >= 3.20, C++20 compiler)
+```
+
+```bash
 haql-rs                          # interactive assistant (start here)
 haql-rs run -e 50 -n 800 -q      # train and evaluate, quiet mode
 haql-rs predict --x 0.5 --y 0.5 --t 100 --dim   # pressure at a point, psi
@@ -70,14 +74,13 @@ A ready-made 10-observation demo lives at `tests/fixtures/history_demo.csv`. The
 
 Release integrity: `SHASUMS256.txt` ships with every GitHub Release and is verified automatically by `install.sh`.
 
-## Licensing
+## License
 
-| Phase | License | Audience |
-|-------|---------|----------|
-| Research | GPL v3 | Academia, open-source |
-| Commercial | Proprietary | Operators, consultants |
+MIT. See [LICENSE](LICENSE).
 
-Simulation runs fully offline. Online features (`chat`) require an API key. Licensing is HWID-bound and verified offline.
+Simulation runs fully offline. Online features (`chat`) require an API key.
+The CLI also includes an optional license-key management command
+(`haql-rs status`, `haql-rs license`); see `haql-rs --help` for details.
 
 ## Keywords
 
